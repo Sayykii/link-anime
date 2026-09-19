@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useApi } from '@/composables/useApi'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { useLibraryStore } from '@/stores/library'
 import { useRoute, useRouter } from 'vue-router'
-import type { DownloadItem, LinkResult, LinkProgress, Show } from '@/lib/types'
+import type { DownloadItem, LinkResult, LinkProgress } from '@/lib/types'
+import type { BatchRow } from '@/lib/batch'
+import { inferType } from '@/lib/batch'
 import { Badge } from '@/components/ui/badge'
 import { toast } from 'vue-sonner'
 import { ArrowRight } from 'lucide-vue-next'
 
 import SourceStep from '@/components/link-wizard/SourceStep.vue'
-import TypeStep from '@/components/link-wizard/TypeStep.vue'
-import DetailsStep from '@/components/link-wizard/DetailsStep.vue'
+import BatchDestinationsStep from '@/components/link-wizard/BatchDestinationsStep.vue'
 import ConfirmStep from '@/components/link-wizard/ConfirmStep.vue'
 import ProgressStep from '@/components/link-wizard/ProgressStep.vue'
 import DoneStep from '@/components/link-wizard/DoneStep.vue'
@@ -20,29 +21,39 @@ const api = useApi()
 const library = useLibraryStore()
 const route = useRoute()
 const router = useRouter()
-const { connect, on, connected } = useWebSocket()
+const { connect, on } = useWebSocket()
 
-// Wizard state
+// Wizard state. Steps: 1 Source, 2 Destinations, 3 Confirm, 4 Progress, 5 Done.
 const step = ref(1)
 const loading = ref(false)
 
 // Step 1: Source selection
 const downloads = ref<DownloadItem[]>([])
-const selectedSource = ref<DownloadItem | null>(null)
 const sourceFilter = ref('')
 const showLinked = ref(false)
-
-// Bulk link queue
 const selectedSources = ref<Set<string>>(new Set())
-const bulkQueue = ref<DownloadItem[]>([])
-const bulkIndex = ref(0)
-const isBulkMode = computed(() => bulkQueue.value.length > 1)
-const bulkTotal = computed(() => bulkQueue.value.length)
-const bulkCurrent = computed(() => bulkIndex.value + 1)
+
+// Batch draft (steps 2-5)
+const batch = ref<BatchRow[]>([])
+const linkDirs = ref({ downloadDir: '', mediaDir: '', moviesDir: '' })
+const previews = ref<(LinkResult | null)[]>([])
+const results = ref<(LinkResult | null)[]>([])
+
+// Progress
+const activeIndices = ref<number[]>([])
+const activeIndex = ref(0)
+const completedCount = ref(0)
+const itemPercent = ref(0)
+const linkProgress = ref<LinkProgress[]>([])
+/** Per-item file progress, retained so the results screen can list skips/failures. */
+const progressByItem = ref<LinkProgress[][]>([])
 
 // Linked file detection
 type LinkedSource = { id: number; mediaType: string; showName: string; season?: number }
 const linkedSources = ref<Record<string, LinkedSource>>({})
+
+// Shoko folder mapping for poster matching
+const folderMap = ref<Record<string, { shokoId: number; name: string; posterUrl?: string }>>({})
 
 const filteredSources = computed(() => {
   let items = downloads.value
@@ -56,66 +67,73 @@ const filteredSources = computed(() => {
   )
 })
 
-// Step 2: Type
-const mediaType = ref<'series' | 'movie'>('series')
-
-// Step 3: Show details
-const showName = ref('')
-const seasonNumber = ref(1)
-const suggestedName = ref('')
-const suggestedSeason = ref<number | null>(null)
-
-// Shoko folder mapping for poster matching
-const folderMap = ref<Record<string, { shokoId: number; name: string; posterUrl?: string }>>({})
-const shokoAvailable = ref(false)
-const selectedShow = ref<Show | null>(null)
-
-// Step 4/5: Preview & Progress
-const previewResult = ref<LinkResult | null>(null)
-const linkProgress = ref<LinkProgress[]>([])
-const progressPercent = ref(0)
-
-// Step 6: Final result
-const finalResult = ref<LinkResult | null>(null)
-
 const existingMovies = computed(() => library.movies.map(m => m.name))
 
-function findShokoPoster(folderName: string): string | null {
-  const entry = folderMap.value[folderName]
-  return entry?.posterUrl ?? null
+const steps = [
+  { num: 1, label: 'Source' },
+  { num: 2, label: 'Destinations' },
+  { num: 3, label: 'Confirm' },
+  { num: 4, label: 'Linking' },
+  { num: 5, label: 'Done' },
+]
+
+const canGoBack = computed(() => step.value < 4)
+
+function goToStep(num: number) {
+  if (num < step.value && canGoBack.value) step.value = num
 }
 
-const currentPoster = computed(() => findShokoPoster(showName.value))
-
-const nextAvailableSeason = computed(() => {
-  if (!selectedShow.value || !selectedShow.value.seasons.length) return null
-  return Math.max(...selectedShow.value.seasons.map(s => s.number)) + 1
+// Distinct destination files targeted by more than one row in this batch.
+const collisions = computed(() => {
+  const byFile = new Map<string, number[]>()
+  previews.value.forEach((preview, index) => {
+    if (!preview) return
+    for (const file of preview.files) {
+      const indices = byFile.get(file) ?? []
+      indices.push(index)
+      byFile.set(file, indices)
+    }
+  })
+  return [...byFile.entries()]
+    .filter(([, indices]) => indices.length > 1)
+    .map(([file, rows]) => ({ file, rows }))
 })
 
-const duplicateSeasonWarning = computed(() => {
-  if (!selectedShow.value) return null
-  const existing = selectedShow.value.seasons.find(s => s.number === seasonNumber.value)
-  if (!existing) return null
-  return `Season ${existing.number} already exists (${existing.episodes} episodes)`
+const overallPercent = computed(() => {
+  const total = activeIndices.value.length
+  if (!total) return completedCount.value > 0 ? 100 : 0
+  const done = completedCount.value + itemPercent.value / 100
+  return Math.min(100, Math.round((done / total) * 100))
 })
 
 onMounted(async () => {
   connect()
   await loadDownloads()
-  await Promise.all([library.fetchShows(), library.fetchMovies()])
+
+  // A library or Shoko outage must not abort the wizard.
+  try {
+    await Promise.all([library.fetchShows(), library.fetchMovies()])
+  } catch {
+    // ignore — posters and the existing-title list are optional
+  }
+
+  try {
+    linkDirs.value = await api.getLinkDirs()
+  } catch {
+    // ignore — destinations still render from the configured dirs once known
+  }
 
   try {
     folderMap.value = await api.shokoFolderMap()
-    shokoAvailable.value = true
   } catch {
-    shokoAvailable.value = false
+    // Shoko is optional; posters and existing-title hints are simply absent.
   }
 
   const sourceParam = route.query.source as string | undefined
   if (sourceParam && downloads.value.length) {
     const match = downloads.value.find(d => d.name === sourceParam)
     if (match) {
-      selectSource(match)
+      await selectSource(match)
       router.replace('/link')
     }
   }
@@ -124,12 +142,9 @@ onMounted(async () => {
 on('link:progress', (data) => {
   const p = data as LinkProgress
   linkProgress.value.push(p)
-  progressPercent.value = Math.round((p.current / p.total) * 100)
-})
-
-on('link:complete', (data) => {
-  finalResult.value = data as LinkResult
-  step.value = 6
+  const bucket = progressByItem.value[activeIndex.value]
+  if (bucket) bucket.push(p)
+  itemPercent.value = p.total ? Math.round((p.current / p.total) * 100) : 0
 })
 
 async function loadDownloads() {
@@ -158,145 +173,165 @@ function toggleSource(item: DownloadItem) {
   selectedSources.value = set
 }
 
-function startLinking() {
-  const queue = downloads.value.filter(d => selectedSources.value.has(d.path))
-  const [first] = queue
-  if (!first) return
-  bulkQueue.value = queue
-  bulkIndex.value = 0
-  beginSource(first)
-}
-
-function selectSource(item: DownloadItem) {
-  bulkQueue.value = [item]
-  bulkIndex.value = 0
-  selectedSources.value = new Set([item.path])
-  beginSource(item)
-}
-
-function beginSource(item: DownloadItem) {
-  selectedSource.value = item
-  parseName(item.name)
-  step.value = 2
-}
-
-async function parseName(name: string) {
-  try {
-    const result = await api.parseRelease(name)
-    suggestedName.value = result.name
-    suggestedSeason.value = result.season
-    showName.value = result.name
-    if (result.season !== null) {
-      seasonNumber.value = result.season
-    }
-  } catch {
-    showName.value = name
-  }
-}
-
-function selectType(type: 'series' | 'movie') {
-  mediaType.value = type
-  step.value = 3
-}
-
-function selectExistingShow(show: Show) {
-  showName.value = show.name
-  selectedShow.value = show
-  if (show.seasons.length > 0) {
-    const maxSeason = Math.max(...show.seasons.map(s => s.number))
-    seasonNumber.value = maxSeason + 1
-  }
-}
-
-watch(showName, (name) => {
-  if (selectedShow.value && name !== selectedShow.value.name) {
-    selectedShow.value = null
-  }
-})
-
-async function goToConfirm() {
-  if (!showName.value || !selectedSource.value) return
-
+/** Build the batch draft from the selected sources, prefilling from release names. */
+async function buildBatch(items: DownloadItem[]) {
+  if (!items.length) return
   loading.value = true
   try {
-    previewResult.value = await api.linkPreview({
-      source: selectedSource.value.name,
-      type: mediaType.value,
-      name: showName.value,
-      season: mediaType.value === 'series' ? seasonNumber.value : 0,
-      dryRun: true,
-    })
-    step.value = 4
-  } catch (e: unknown) {
-    toast.error(e instanceof Error ? e.message : 'Preview failed')
+    const rows = await Promise.all(items.map(async (source): Promise<BatchRow> => {
+      let name = source.name
+      let detectedSeason: number | null = null
+      try {
+        const parsed = await api.parseRelease(source.name)
+        if (parsed.name.trim()) name = parsed.name
+        detectedSeason = parsed.season
+      } catch {
+        // Leave the raw source name; the Destinations step flags it for review.
+      }
+      return {
+        source,
+        type: inferType(source, detectedSeason),
+        name,
+        season: detectedSeason ?? 1,
+        detectedName: name,
+        detectedSeason,
+        multiSeasons: source.seasons ?? [],
+      }
+    }))
+    batch.value = rows
+    previews.value = []
+    results.value = []
+    step.value = 2
   } finally {
     loading.value = false
   }
 }
 
-async function executeLink() {
-  if (!selectedSource.value) return
+function startLinking() {
+  const queue = downloads.value.filter(d => selectedSources.value.has(d.path))
+  buildBatch(queue)
+}
+
+async function selectSource(item: DownloadItem) {
+  selectedSources.value = new Set([item.path])
+  await buildBatch([item])
+}
+
+function onRowsUpdate(rows: BatchRow[]) {
+  batch.value = rows
+  previews.value = []
+}
+
+function applyAll(patch: Partial<Pick<BatchRow, 'name' | 'season' | 'type'>>) {
+  batch.value = batch.value.map((row) => {
+    // A season pack is linked to the show root; the season field does not apply.
+    if (patch.season !== undefined && row.multiSeasons.length) return row
+    return { ...row, ...patch }
+  })
+  previews.value = []
+}
+
+function useDetected() {
+  batch.value = batch.value.map(row => ({
+    ...row,
+    name: row.detectedName,
+    season: row.detectedSeason ?? 1,
+    type: inferType(row.source, row.detectedSeason),
+    selectedShowId: undefined,
+  }))
+  previews.value = []
+}
+
+function removeRow(index: number) {
+  batch.value = batch.value.filter((_, i) => i !== index)
+  previews.value = []
+  if (!batch.value.length) step.value = 1
+}
+
+function linkRequestFor(row: BatchRow, dryRun: boolean) {
+  return {
+    source: row.source.name,
+    type: row.type,
+    name: row.name,
+    // The backend ignores the season for season packs; send 0 for clarity.
+    season: row.type === 'series' && !row.multiSeasons.length ? row.season : 0,
+    dryRun,
+  }
+}
+
+async function goToConfirm() {
+  if (!batch.value.length) return
+  loading.value = true
+  previews.value = []
+  try {
+    previews.value = await Promise.all(batch.value.map(row =>
+      api.linkPreview(linkRequestFor(row, true)).catch(() => null)
+    ))
+    step.value = 3
+  } finally {
+    loading.value = false
+  }
+}
+
+async function executeBatch(indices?: number[]) {
+  const targets = indices ?? batch.value.map((_, i) => i)
+  if (!targets.length) return
+
+  step.value = 4
+  activeIndices.value = targets
+  activeIndex.value = targets[0] ?? 0
+  completedCount.value = 0
+  itemPercent.value = 0
+  linkProgress.value = []
+  if (progressByItem.value.length !== batch.value.length) {
+    progressByItem.value = batch.value.map(() => [])
+  }
+  for (const i of targets) {
+    results.value[i] = null
+    progressByItem.value[i] = []
+  }
+
+  for (const i of targets) {
+    const row = batch.value[i]
+    if (!row) {
+      completedCount.value++
+      continue
+    }
+    activeIndex.value = i
+    linkProgress.value = []
+    itemPercent.value = 0
+    try {
+      results.value[i] = await api.link(linkRequestFor(row, false))
+    } catch {
+      results.value[i] = null
+    }
+    completedCount.value++
+  }
 
   step.value = 5
-  linkProgress.value = []
-  progressPercent.value = 0
-  finalResult.value = null
-
-  try {
-    const result = await api.link({
-      source: selectedSource.value.name,
-      type: mediaType.value,
-      name: showName.value,
-      season: mediaType.value === 'series' ? seasonNumber.value : 0,
-      dryRun: false,
-    })
-
-    if (!finalResult.value) {
-      finalResult.value = result
-      step.value = 6
-    }
-
-    toast.success(`Linked ${result.linked} files`)
-  } catch (e: unknown) {
-    toast.error(e instanceof Error ? e.message : 'Link failed')
-    step.value = 4
+  const linked = results.value.reduce((sum, r) => sum + (r?.linked ?? 0), 0)
+  if (linked > 0) {
+    toast.success(`Linked ${linked} file${linked !== 1 ? 's' : ''}`)
   }
 }
 
-function nextInQueue() {
-  const nextIdx = bulkIndex.value + 1
-  const next = bulkQueue.value[nextIdx]
-  if (next) {
-    bulkIndex.value = nextIdx
-    mediaType.value = 'series'
-    showName.value = ''
-    selectedShow.value = null
-    seasonNumber.value = 1
-    previewResult.value = null
-    linkProgress.value = []
-    finalResult.value = null
-    progressPercent.value = 0
-    beginSource(next)
-  }
+function retryFailed(indices: number[]) {
+  if (indices.length) executeBatch(indices)
 }
-
-const hasMoreInQueue = computed(() => bulkIndex.value + 1 < bulkQueue.value.length)
 
 function reset() {
   step.value = 1
-  selectedSource.value = null
-  mediaType.value = 'series'
-  showName.value = ''
-  selectedShow.value = null
-  seasonNumber.value = 1
-  previewResult.value = null
+  batch.value = []
+  previews.value = []
+  results.value = []
+  activeIndices.value = []
+  activeIndex.value = 0
+  completedCount.value = 0
+  itemPercent.value = 0
   linkProgress.value = []
-  finalResult.value = null
-  progressPercent.value = 0
+  progressByItem.value = []
   sourceFilter.value = ''
   selectedSources.value = new Set()
-  bulkQueue.value = []
-  bulkIndex.value = 0
   loadDownloads()
 }
 </script>
@@ -308,42 +343,27 @@ function reset() {
       <p class="text-muted-foreground text-sm mt-1">Hardlink anime from downloads to your media library</p>
     </div>
 
-    <!-- Bulk queue indicator -->
-    <div v-if="isBulkMode && step > 1" class="flex items-center gap-2 text-sm">
-      <Badge variant="secondary" class="gap-1">
-        {{ bulkCurrent }} / {{ bulkTotal }}
-      </Badge>
-      <span class="text-muted-foreground">{{ selectedSource?.name }}</span>
-    </div>
-
     <!-- Step indicator -->
-    <div class="flex items-center gap-1 sm:gap-2 text-sm overflow-x-auto">
-      <template
-        v-for="(s, i) in [
-          { num: 1, label: 'Source' },
-          { num: 2, label: 'Type' },
-          { num: 3, label: 'Details' },
-          { num: 4, label: 'Confirm' },
-        ]"
-        :key="s.num"
-      >
+    <div class="flex items-center gap-1 text-sm overflow-x-auto sm:gap-2">
+      <template v-for="(s, i) in steps" :key="s.num">
         <button
-          :disabled="s.num >= step || step >= 5"
-          @click="s.num < step && step < 5 ? step = s.num : null"
+          type="button"
+          :disabled="!(s.num < step && canGoBack)"
+          :aria-current="s.num === step ? 'step' : undefined"
           class="shrink-0"
+          @click="goToStep(s.num)"
         >
           <Badge
             :variant="step >= s.num ? 'default' : 'outline'"
             :class="[
-              s.num < step && step < 5 ? 'cursor-pointer hover:bg-primary/80' : '',
+              s.num < step && canGoBack ? 'cursor-pointer hover:bg-primary/80' : '',
               'transition-colors'
             ]"
           >
-            <span class="hidden sm:inline">{{ s.num }}. {{ s.label }}</span>
-            <span class="sm:hidden">{{ s.num }}</span>
+            {{ s.num }}. {{ s.label }}
           </Badge>
         </button>
-        <ArrowRight v-if="i < 3" class="h-3 w-3 text-muted-foreground shrink-0" />
+        <ArrowRight v-if="i < steps.length - 1" class="h-3 w-3 shrink-0 text-muted-foreground" />
       </template>
     </div>
 
@@ -363,64 +383,50 @@ function reset() {
       @start-linking="startLinking"
     />
 
-    <TypeStep
+    <BatchDestinationsStep
       v-if="step === 2"
-      :source-name="selectedSource?.name ?? ''"
-      @select-type="selectType"
+      :rows="batch"
+      :shows="library.shows"
+      :existing-movies="existingMovies"
+      :folder-map="folderMap"
+      :media-dir="linkDirs.mediaDir"
+      :movies-dir="linkDirs.moviesDir"
+      :loading="loading"
+      @update:rows="onRowsUpdate"
+      @apply-all="applyAll"
+      @use-detected="useDetected"
+      @remove="removeRow"
+      @confirm="goToConfirm"
       @back="step = 1"
     />
 
-    <DetailsStep
+    <ConfirmStep
       v-if="step === 3"
-      :media-type="mediaType"
-      v-model:show-name="showName"
-      v-model:season-number="seasonNumber"
-      :suggested-name="suggestedName"
-      :suggested-season="suggestedSeason"
-      :shoko-available="shokoAvailable"
-      :current-poster="currentPoster"
-      :shows="library.shows"
-      :existing-movies="existingMovies"
-      :selected-show="selectedShow"
-      :next-available-season="nextAvailableSeason"
-      :duplicate-season-warning="duplicateSeasonWarning"
-      :loading="loading"
-      :folder-map="folderMap"
-      @select-existing-show="selectExistingShow"
-      @confirm="goToConfirm"
+      :rows="batch"
+      :previews="previews"
+      :collisions="collisions"
+      :media-dir="linkDirs.mediaDir"
+      :movies-dir="linkDirs.moviesDir"
+      @execute="executeBatch()"
       @back="step = 2"
     />
 
-    <ConfirmStep
-      v-if="step === 4"
-      :selected-source="selectedSource"
-      :media-type="mediaType"
-      :show-name="showName"
-      :season-number="seasonNumber"
-      :preview-result="previewResult"
-      :shoko-available="shokoAvailable"
-      :current-poster="currentPoster"
-      @execute="executeLink"
-      @back="step = 3"
-    />
-
     <ProgressStep
-      v-if="step === 5"
-      :progress-percent="progressPercent"
+      v-if="step === 4"
+      :rows="batch"
+      :results="results"
+      :active-index="activeIndex"
+      :completed-count="completedCount"
+      :overall-percent="overallPercent"
       :link-progress="linkProgress"
     />
 
     <DoneStep
-      v-if="step === 6"
-      :final-result="finalResult"
-      :link-progress="linkProgress"
-      :show-name="showName"
-      :shoko-available="shokoAvailable"
-      :current-poster="currentPoster"
-      :has-more-in-queue="hasMoreInQueue"
-      :bulk-index="bulkIndex"
-      :bulk-total="bulkTotal"
-      @next-in-queue="nextInQueue"
+      v-if="step === 5"
+      :rows="batch"
+      :results="results"
+      :progress="progressByItem"
+      @retry="retryFailed"
       @reset="reset"
       @view-library="router.push('/library')"
     />
