@@ -56,7 +56,7 @@ defineEmits<{
         <div class="flex items-center gap-2 mb-3">
           <div v-if="downloads.length > 5" class="relative flex-1">
             <Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input :model-value="sourceFilter" @update:model-value="$emit('update:sourceFilter', $event)" placeholder="Filter downloads..." class="pl-9 h-9" />
+            <Input :model-value="sourceFilter" @update:model-value="$emit('update:sourceFilter', String($event))" placeholder="Filter downloads..." class="pl-9 h-9" />
             <button
               v-if="sourceFilter"
               class="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground"

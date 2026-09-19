@@ -94,7 +94,7 @@ function selectExisting(show: Show) {
           <Label>Name</Label>
           <Input
             :model-value="showName"
-            @update:model-value="$emit('update:showName', $event)"
+            @update:model-value="$emit('update:showName', String($event))"
             placeholder="Show or movie name"
           />
           <p v-if="suggestedName && suggestedName !== showName" class="text-sm text-muted-foreground">

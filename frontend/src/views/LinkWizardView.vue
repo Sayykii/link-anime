@@ -160,10 +160,11 @@ function toggleSource(item: DownloadItem) {
 
 function startLinking() {
   const queue = downloads.value.filter(d => selectedSources.value.has(d.path))
-  if (queue.length === 0) return
+  const [first] = queue
+  if (!first) return
   bulkQueue.value = queue
   bulkIndex.value = 0
-  beginSource(queue[0])
+  beginSource(first)
 }
 
 function selectSource(item: DownloadItem) {
@@ -264,7 +265,8 @@ async function executeLink() {
 
 function nextInQueue() {
   const nextIdx = bulkIndex.value + 1
-  if (nextIdx < bulkQueue.value.length) {
+  const next = bulkQueue.value[nextIdx]
+  if (next) {
     bulkIndex.value = nextIdx
     mediaType.value = 'series'
     showName.value = ''
@@ -274,7 +276,7 @@ function nextInQueue() {
     linkProgress.value = []
     finalResult.value = null
     progressPercent.value = 0
-    beginSource(bulkQueue.value[nextIdx])
+    beginSource(next)
   }
 }
 

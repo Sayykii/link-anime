@@ -21,7 +21,8 @@ export function shokoImageUrl(source: string, type: string, id: number | string)
 // Get the preferred poster URL for a Shoko series, or null if none.
 export function seriesPosterUrl(images: { Posters?: { ID: number | string; Source: string; Preferred: boolean }[] }): string | null {
   if (!images.Posters?.length) return null
-  const preferred = images.Posters.find(p => p.Preferred) || images.Posters[0]
+  const preferred = images.Posters.find(p => p.Preferred) ?? images.Posters[0]
+  if (!preferred) return null
   return shokoImageUrl(preferred.Source, 'Poster', preferred.ID)
 }
 
