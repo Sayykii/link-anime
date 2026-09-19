@@ -165,6 +165,16 @@ func (s *Server) handleLinkedSources(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, result)
 }
 
+// handleLinkDirs exposes the configured link roots so the UI can render
+// destination paths without reading credentials from /settings.
+func (s *Server) handleLinkDirs(w http.ResponseWriter, r *http.Request) {
+	jsonOK(w, map[string]string{
+		"downloadDir": s.getDownloadDir(),
+		"mediaDir":    s.getMediaDir(),
+		"moviesDir":   s.getMoviesDir(),
+	})
+}
+
 func (s *Server) handleUndoPreview(w http.ResponseWriter, r *http.Request) {
 	preview, entry, err := linker.UndoPreview()
 	if err != nil {
