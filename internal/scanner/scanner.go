@@ -149,6 +149,12 @@ func ScanDownloads(downloadDir string) ([]models.DownloadItem, error) {
 		if entry.IsDir() {
 			vc := countVideos(fullPath)
 			size := dirSize(fullPath)
+			seasonDirs := FindSeasonDirs(fullPath)
+			seasons := make([]int, 0, len(seasonDirs))
+			for n := range seasonDirs {
+				seasons = append(seasons, n)
+			}
+			sort.Ints(seasons)
 			items = append(items, models.DownloadItem{
 				Name:       entry.Name(),
 				Path:       fullPath,
@@ -156,6 +162,7 @@ func ScanDownloads(downloadDir string) ([]models.DownloadItem, error) {
 				VideoCount: vc,
 				Size:       size,
 				Linked:     hasLinkedVideos(fullPath),
+				Seasons:    seasons,
 			})
 		} else if IsVideo(entry.Name()) {
 			info, err := entry.Info()

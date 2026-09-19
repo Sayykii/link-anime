@@ -33,6 +33,9 @@ type DownloadItem struct {
 	VideoCount int    `json:"videoCount"`
 	Size       int64  `json:"size"`
 	Linked     bool   `json:"linked"`
+	// Seasons lists season numbers detected from subdirectories (e.g. "Season 1"),
+	// sorted ascending. Empty for flat sources and loose files.
+	Seasons []int `json:"seasons"`
 }
 
 // LinkRequest is the payload for creating hardlinks.
