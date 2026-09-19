@@ -196,20 +196,28 @@ func isFileLinked(path string) bool {
 	return stat.Nlink > 1
 }
 
-// hasLinkedVideos checks if any video file in a directory has hardlink count > 1.
+// hasLinkedVideos checks if any video file in the directory tree has a hardlink
+// count > 1.
+//
+// It must recurse: download folders commonly nest their episodes under
+// "Season NN" subdirectories, and a top-level-only scan reports such a folder as
+// never linked — so a fully linked show keeps being offered for linking.
 func hasLinkedVideos(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !e.IsDir() && IsVideo(e.Name()) {
-			if isFileLinked(filepath.Join(dir, e.Name())) {
-				return true
-			}
+	linked := false
+	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || linked {
+			return nil
 		}
-	}
-	return false
+		if info.IsDir() || !IsVideo(info.Name()) {
+			return nil
+		}
+		if isFileLinked(path) {
+			linked = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return linked
 }
 
 // LibrarySize calculates total video file size across media + movies dirs.

@@ -1,0 +1,96 @@
+package scanner
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func writeFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func hardlink(t *testing.T, src, dest string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(dest), err)
+	}
+	if err := os.Link(src, dest); err != nil {
+		t.Fatalf("link %s -> %s: %v", src, dest, err)
+	}
+}
+
+// Regression test: a download folder whose episodes live in "Season NN"
+// subdirectories was reported as unlinked even when every file was hardlinked,
+// so it kept being offered for linking (Bleach/Orb on the media host).
+func TestHasLinkedVideosRecursesIntoSubdirectories(t *testing.T) {
+	root := t.TempDir()
+	downloads := filepath.Join(root, "downloads")
+
+	src := filepath.Join(downloads, "Season 01", "ep01.mkv")
+	writeFile(t, src)
+	hardlink(t, src, filepath.Join(root, "library", "Season 1", "ep01.mkv"))
+
+	if !hasLinkedVideos(downloads) {
+		t.Fatal("expected a hardlinked video nested in a season subdirectory to be detected")
+	}
+}
+
+func TestHasLinkedVideosFalseWhenNothingLinked(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "Season 01", "ep01.mkv"))
+	writeFile(t, filepath.Join(root, "Season 01", "ep02.mkv"))
+	writeFile(t, filepath.Join(root, "Season 02", "ep01.mkv"))
+
+	if hasLinkedVideos(root) {
+		t.Fatal("expected unlinked nested videos not to be reported as linked")
+	}
+}
+
+func TestHasLinkedVideosDetectsFlatHardlink(t *testing.T) {
+	root := t.TempDir()
+	downloads := filepath.Join(root, "downloads")
+
+	src := filepath.Join(downloads, "ep01.mkv")
+	writeFile(t, src)
+	hardlink(t, src, filepath.Join(root, "library", "ep01.mkv"))
+
+	if !hasLinkedVideos(downloads) {
+		t.Fatal("expected a flat hardlinked video to be detected")
+	}
+}
+
+func TestHasLinkedVideosIgnoresNonVideoHardlinks(t *testing.T) {
+	root := t.TempDir()
+	downloads := filepath.Join(root, "downloads")
+
+	src := filepath.Join(downloads, "notes.txt")
+	writeFile(t, src)
+	hardlink(t, src, filepath.Join(root, "library", "notes.txt"))
+
+	if hasLinkedVideos(downloads) {
+		t.Fatal("expected a hardlinked non-video file to be ignored")
+	}
+}
+
+// One linked episode is enough to consider the download already in the library,
+// even when other files in the tree are not linked (e.g. NCED/NCOP extras).
+func TestHasLinkedVideosTrueWhenOnlySomeFilesLinked(t *testing.T) {
+	root := t.TempDir()
+	downloads := filepath.Join(root, "downloads")
+
+	linked := filepath.Join(downloads, "Season 1", "ep01.mkv")
+	writeFile(t, linked)
+	hardlink(t, linked, filepath.Join(root, "library", "ep01.mkv"))
+	writeFile(t, filepath.Join(downloads, "Other", "NCED1.mkv"))
+
+	if !hasLinkedVideos(downloads) {
+		t.Fatal("expected partially linked tree to be reported as linked")
+	}
+}
