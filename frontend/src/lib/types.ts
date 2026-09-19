@@ -27,6 +27,8 @@ export interface DownloadItem {
   videoCount: number
   size: number
   linked: boolean
+  /** Season numbers detected from subdirectories; empty for flat sources. */
+  seasons: number[]
 }
 
 export interface LinkRequest {

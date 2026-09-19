@@ -64,6 +64,9 @@ export function useApi() {
     // Linked sources (reliable detection based on actual file paths)
     getLinkedSources: () => request<Record<string, { id: number; mediaType: string; showName: string; season?: number }>>('GET', '/link/linked-sources'),
 
+    // Configured link roots for destination previews
+    getLinkDirs: () => request<{ downloadDir: string; mediaDir: string; moviesDir: string }>('GET', '/link/dirs'),
+
     // History
     getHistory: (limit = 50) => request<HistoryEntry[]>('GET', `/history?limit=${limit}`),
 
