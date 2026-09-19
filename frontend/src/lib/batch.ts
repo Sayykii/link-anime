@@ -1,0 +1,65 @@
+import type { DownloadItem } from '@/lib/types'
+
+/**
+ * One source in a link batch, together with the destination the user has
+ * chosen (or that was prefilled from the release name).
+ */
+export interface BatchRow {
+  source: DownloadItem
+  type: 'series' | 'movie'
+  name: string
+  season: number
+  /** Shoko series id, when the name was chosen from the existing-show list. */
+  selectedShowId?: number
+  /** Parser output, kept so "use detected values" can restore it. */
+  detectedName: string
+  detectedSeason: number | null
+  /** Season numbers detected from subdirectories; empty for flat sources. */
+  multiSeasons: number[]
+}
+
+export type BatchRowStatus = 'ready' | 'needs-name' | 'multi-season' | 'already-linked'
+
+/**
+ * Series is the anime-biased default. A single loose video with no detected
+ * season and no season subdirectories is assumed to be a movie.
+ */
+export function inferType(source: DownloadItem, detectedSeason: number | null): 'series' | 'movie' {
+  const hasSeasonDirs = (source.seasons?.length ?? 0) > 0
+  if (!source.isDir && source.videoCount === 1 && detectedSeason === null && !hasSeasonDirs) {
+    return 'movie'
+  }
+  return 'series'
+}
+
+/** The directory a row will link into. Mirrors internal/linker/linker.go. */
+export function rowDestination(row: BatchRow, mediaDir: string, moviesDir: string): string {
+  if (row.type === 'movie') return `${moviesDir}/${row.name}`
+  // A season pack is linked into the show root; the season field does not apply.
+  if (row.multiSeasons.length) return `${mediaDir}/${row.name}`
+  return `${mediaDir}/${row.name}/Season ${row.season}`
+}
+
+/** Human label for the season cell: a number, or a detected range. */
+export function seasonLabel(row: BatchRow): string {
+  if (!row.multiSeasons.length) return String(row.season)
+  const min = Math.min(...row.multiSeasons)
+  const max = Math.max(...row.multiSeasons)
+  return min === max ? `S${min}` : `S${min}\u2013S${max}`
+}
+
+export function rowStatus(row: BatchRow): BatchRowStatus {
+  if (!row.name.trim()) return 'needs-name'
+  if (row.multiSeasons.length) return 'multi-season'
+  if (row.source.linked) return 'already-linked'
+  return 'ready'
+}
+
+export function rowStatusLabel(status: BatchRowStatus): string {
+  switch (status) {
+    case 'needs-name': return 'Needs a name'
+    case 'multi-season': return 'Season pack'
+    case 'already-linked': return 'Already linked'
+    default: return 'Ready'
+  }
+}
