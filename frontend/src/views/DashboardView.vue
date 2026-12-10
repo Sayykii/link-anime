@@ -176,7 +176,7 @@ function truncate(text: string, max: number): string {
               v-for="ep in continueWatching"
               :key="ep.IDs.ID"
               class="flex-shrink-0 w-32 group cursor-pointer text-left"
-              @click="router.push(`/library/series/${ep.IDs.ShokoSeries}`)"
+              @click="ep.IDs.ShokoSeries && router.push(`/library/series/${ep.IDs.ShokoSeries}`)"
             >
               <div class="relative aspect-[2/3] rounded-md overflow-hidden bg-muted mb-2">
                 <img
@@ -216,7 +216,7 @@ function truncate(text: string, max: number): string {
               v-for="ep in recentlyAdded"
               :key="ep.IDs.ID"
               class="flex items-center gap-3 w-full rounded-md p-2 hover:bg-muted/50 transition-colors cursor-pointer text-left"
-              @click="router.push(`/library/series/${ep.IDs.ShokoSeries}`)"
+              @click="ep.IDs.ShokoSeries && router.push(`/library/series/${ep.IDs.ShokoSeries}`)"
             >
               <div class="flex-shrink-0 w-10 h-14 rounded overflow-hidden bg-muted">
                 <img

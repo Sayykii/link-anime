@@ -198,11 +198,10 @@ func (s *Server) handleShokoImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source := chi.URLParam(r, "source")
-	imageType := chi.URLParam(r, "type")
-	id := chi.URLParam(r, "id")
+	// Shoko 6 addresses every image by its GUID.
+	uid := chi.URLParam(r, "id")
 
-	data, contentType, err := s.Shoko.GetImage(source, imageType, id)
+	data, contentType, err := s.Shoko.GetImage(uid)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return

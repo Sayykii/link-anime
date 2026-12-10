@@ -168,9 +168,12 @@ export interface TorrentProgress {
 // --- Shoko types ---
 
 export interface ShokoImage {
-  ID: number
+  UID: string
+  PrimaryUID: string
   Type: string
   Source: string
+  ResourceID: string
+  Available: boolean
   Preferred: boolean
   Width?: number
   Height?: number
@@ -195,21 +198,24 @@ export interface ShokoSizes {
 
 export interface ShokoAniDB {
   ID: number
-  Title: string
-  Description: string
+  ShokoID?: number
   Type: string
-  EpisodeCount: number
+  Title: string
+  Description?: string
   AirDate?: string
   EndDate?: string
-  Rating?: { Value: number; MaxValue: number; Votes: number; Source: string }
+  Restricted?: boolean
+  EpisodeCount?: number
+  Rating?: { Value: number; MaxValue: number; Votes: number; Source: string; Type?: string }
 }
 
 export interface ShokoSeries {
   Name: string
-  IDs: { ID: number; AniDB: number; MAL?: number[]; ParentGroup: number }
-  Images: { Posters?: ShokoImage[]; Backdrops?: ShokoImage[]; Banners?: ShokoImage[] }
+  IDs: { ID: number; AniDB: number; MAL?: number[]; ParentGroup: number; TopLevelGroup: number }
+  Images: { Posters?: ShokoImage[]; Backdrops?: ShokoImage[]; Banners?: ShokoImage[]; Logos?: ShokoImage[]; Discs?: ShokoImage[] }
   Sizes: ShokoSizes
   Size: number
+  Description?: string
   AirsOn?: Record<string, boolean>
   Created: string
   Updated: string
@@ -219,19 +225,24 @@ export interface ShokoSeries {
 export interface ShokoEpisode {
   Name: string
   IDs: { ID: number; ParentSeries: number; AniDB: number }
-  Images: { Posters?: ShokoImage[]; Backdrops?: ShokoImage[] }
+  Images: { Posters?: ShokoImage[]; Backdrops?: ShokoImage[]; Banners?: ShokoImage[]; Logos?: ShokoImage[]; Discs?: ShokoImage[] }
+  Description?: string
   Duration: string
   Watched: string | null
   WatchCount: number
+  IsHidden: boolean
   Size: number // 0 = missing
   Created: string
+  Updated: string
   AniDB?: {
     ID: number
+    AnimeID: number
     Type: string
     EpisodeNumber: number
     Title: string
     AirDate?: string
-    Summary?: string
+    Description?: string
+    Rating?: { Value: number; MaxValue: number; Votes: number; Source: string }
   }
 }
 
@@ -243,9 +254,13 @@ export interface ShokoDashboardStats {
   FinishedSeries: number
   WatchedEpisodes: number
   WatchedHours: number
+  PercentDuplicate?: number
   MissingEpisodes: number
   MissingEpisodesCollecting: number
   UnrecognizedFiles: number
+  SeriesWithMissingLinks?: number
+  EpisodesWithMultipleFiles?: number
+  FilesWithDuplicateLocations?: number
 }
 
 export interface ShokoDashboardEpisode {
@@ -253,9 +268,13 @@ export interface ShokoDashboardEpisode {
   Number: number
   Type: string
   AirDate?: string
+  Duration?: string
+  ResumePosition?: string
+  Watched?: string
   SeriesTitle: string
   SeriesPoster?: ShokoImage
-  IDs: { ID: number; Series: number; ShokoSeries: number }
+  Thumbnail?: ShokoImage
+  IDs: { ID: number; Series: number; ShokoFile?: number; ShokoEpisode?: number; ShokoSeries?: number }
 }
 
 export interface ShokoDashboard {

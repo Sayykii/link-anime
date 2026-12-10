@@ -36,7 +36,7 @@ func (s *Server) handleShokoScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.Shoko.ScanAllImportFolders(); err != nil {
+	if err := s.Shoko.ScanAllManagedFolders(); err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

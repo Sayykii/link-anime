@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"strconv"
 )
 
@@ -39,7 +40,9 @@ func (c *Client) SearchSeries(query string) ([]ShokoSeries, error) {
 		return nil, fmt.Errorf("shoko not configured")
 	}
 
-	path := fmt.Sprintf("/api/v3/Series/Search/%s?includeDataFrom=AniDB&limit=20", query)
+	// Shoko 6 removed `includeDataFrom` from the series search endpoint; the
+	// results are still full Series models (plus match metadata).
+	path := fmt.Sprintf("/api/v3/Series/Search?query=%s&limit=20", url.QueryEscape(query))
 	resp, err := c.doRequest("GET", path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("shoko search series: %w", err)
@@ -155,12 +158,13 @@ func (c *Client) GetRecentlyAddedEpisodes(limit int) ([]ShokoDashboardEpisode, e
 		return nil, fmt.Errorf("shoko recently added failed (status %d): %s", resp.StatusCode, string(body))
 	}
 
-	var episodes []ShokoDashboardEpisode
-	if err := json.NewDecoder(resp.Body).Decode(&episodes); err != nil {
+	// Shoko 6 returns a paginated ListResult here.
+	var result listResult[ShokoDashboardEpisode]
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("shoko decode recently added: %w", err)
 	}
 
-	return episodes, nil
+	return result.List, nil
 }
 
 // GetContinueWatching returns series the user is mid-way through.
@@ -181,12 +185,13 @@ func (c *Client) GetContinueWatching(limit int) ([]ShokoDashboardEpisode, error)
 		return nil, fmt.Errorf("shoko continue watching failed (status %d): %s", resp.StatusCode, string(body))
 	}
 
-	var episodes []ShokoDashboardEpisode
-	if err := json.NewDecoder(resp.Body).Decode(&episodes); err != nil {
+	// Shoko 6 returns a paginated ListResult here.
+	var result listResult[ShokoDashboardEpisode]
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("shoko decode continue watching: %w", err)
 	}
 
-	return episodes, nil
+	return result.List, nil
 }
 
 // GetCalendar returns upcoming airing episodes.
@@ -215,13 +220,15 @@ func (c *Client) GetCalendar(days int) ([]ShokoDashboardEpisode, error) {
 	return episodes, nil
 }
 
-// GetImage proxies an image from Shoko. Returns the response body and content type.
-func (c *Client) GetImage(source, imageType, id string) ([]byte, string, error) {
+// GetImage proxies an image from Shoko by its UID. Returns the response body
+// and content type. Shoko 6 serves every image through a single GUID-addressed
+// endpoint instead of the old source/type/id route.
+func (c *Client) GetImage(uid string) ([]byte, string, error) {
 	if !c.IsConfigured() {
 		return nil, "", fmt.Errorf("shoko not configured")
 	}
 
-	path := fmt.Sprintf("/api/v3/Image/%s/%s/%s", source, imageType, id)
+	path := fmt.Sprintf("/api/v3/Image/%s", url.PathEscape(uid))
 	resp, err := c.doRequest("GET", path, nil)
 	if err != nil {
 		return nil, "", fmt.Errorf("shoko image: %w", err)

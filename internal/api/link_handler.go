@@ -144,7 +144,7 @@ func (s *Server) handleUnlink(w http.ResponseWriter, r *http.Request) {
 	if s.Shoko != nil && s.Shoko.IsConfigured() && result.Linked > 0 {
 		go func() {
 			log.Printf("[shoko] Triggering rescan after unlink: %s", filepath.Base(req.Path))
-			if err := s.Shoko.ScanAllImportFolders(); err != nil {
+			if err := s.Shoko.ScanAllManagedFolders(); err != nil {
 				log.Printf("[shoko] Scan all import folders failed: %v", err)
 			} else {
 				log.Printf("[shoko] Scan all import folders triggered successfully")
@@ -213,7 +213,7 @@ func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
 	if s.Shoko != nil && s.Shoko.IsConfigured() && result.Linked > 0 {
 		go func() {
 			log.Printf("[shoko] Triggering rescan after undo: %s", entry.ShowName)
-			if err := s.Shoko.ScanAllImportFolders(); err != nil {
+			if err := s.Shoko.ScanAllManagedFolders(); err != nil {
 				log.Printf("[shoko] Scan all import folders failed: %v", err)
 			} else {
 				log.Printf("[shoko] Scan all import folders triggered successfully")

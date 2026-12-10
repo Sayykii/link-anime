@@ -14,19 +14,19 @@ type SeriesFolderMap map[string]int // folderName → shokoSeriesID
 
 // shokoFile represents a file in the Shoko API.
 type shokoFile struct {
-	ID        int             `json:"ID"`
-	Locations []shokoLocation `json:"Locations"`
+	ID        int               `json:"ID"`
+	Locations []shokoLocation   `json:"Locations"`
 	SeriesIDs []shokoSeriesXRef `json:"SeriesIDs"`
 }
 
 type shokoLocation struct {
-	ImportFolderID int    `json:"ImportFolderID"`
-	RelativePath   string `json:"RelativePath"`
+	ManagedFolderID int    `json:"ManagedFolderID"`
+	RelativePath    string `json:"RelativePath"`
 }
 
 type shokoSeriesXRef struct {
 	SeriesID struct {
-		ID int `json:"ID"`
+		ID *int `json:"ID"` // null when local metadata doesn't exist yet
 	} `json:"SeriesID"`
 }
 
@@ -43,7 +43,7 @@ func (c *Client) BuildFolderMap() (SeriesFolderMap, error) {
 	page := 1
 	pageSize := 200
 	for {
-		path := fmt.Sprintf("/api/v3/File?pageSize=%d&page=%d&include=XRefBySeriesID", pageSize, page)
+		path := fmt.Sprintf("/api/v3/File?pageSize=%d&page=%d&include=XRefs", pageSize, page)
 		resp, err := c.doRequest("GET", path, nil)
 		if err != nil {
 			return nil, fmt.Errorf("shoko get files: %w", err)
@@ -78,10 +78,13 @@ func (c *Client) BuildFolderMap() (SeriesFolderMap, error) {
 
 			folderName := parts[0]
 			seriesID := f.SeriesIDs[0].SeriesID.ID
+			if seriesID == nil || *seriesID == 0 {
+				continue
+			}
 
 			// Only set if not already mapped (first file wins)
 			if _, exists := result[folderName]; !exists {
-				result[folderName] = seriesID
+				result[folderName] = *seriesID
 			}
 		}
 
@@ -192,24 +195,24 @@ func (c *Client) GetFolderSeriesMap(folderNames []string) (map[string]*ShokoSeri
 	return result, nil
 }
 
-// GetPosterForFolder returns the poster URL path components for a folder name.
-// Returns source, type, id or empty strings if no poster found.
-func GetPreferredPoster(s *ShokoSeries) (source string, imageType string, id int) {
+// GetPreferredPoster returns the UID of the preferred poster for a series,
+// or an empty string if there is none. Shoko 6 serves every image by its UID.
+func GetPreferredPoster(s *ShokoSeries) string {
 	if s == nil || len(s.Images.Posters) == 0 {
-		return "", "", 0
+		return ""
 	}
 	for _, p := range s.Images.Posters {
 		if p.Preferred {
-			return p.Source, p.Type, p.ID
+			return p.UID
 		}
 	}
-	return s.Images.Posters[0].Source, s.Images.Posters[0].Type, s.Images.Posters[0].ID
+	return s.Images.Posters[0].UID
 }
 
 // FolderMapping is the JSON response for a single folder's match.
 type FolderMapping struct {
 	ShokoID   int    `json:"shokoId"`
-	Name      string `json:"name"`             // Shoko's name for the series
+	Name      string `json:"name"`                // Shoko's name for the series
 	PosterURL string `json:"posterUrl,omitempty"` // proxied poster URL
 }
 
@@ -226,9 +229,9 @@ func BuildFolderMappingResponse(m map[string]*ShokoSeries) map[string]*FolderMap
 			Name:    series.Name,
 		}
 
-		source, imgType, id := GetPreferredPoster(series)
-		if source != "" {
-			fm.PosterURL = fmt.Sprintf("/api/shoko/image/%s/%s/%d", source, imgType, id)
+		uid := GetPreferredPoster(series)
+		if uid != "" {
+			fm.PosterURL = fmt.Sprintf("/api/shoko/image/%s", uid)
 		}
 
 		result[folder] = fm

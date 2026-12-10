@@ -97,7 +97,7 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 			r.Get("/shoko/series/{id}", s.handleShokoSeriesDetail)
 			r.Get("/shoko/series/{id}/episodes", s.handleShokoSeriesEpisodes)
 			r.Get("/shoko/folder-map", s.handleShokoFolderMap)
-			r.Get("/shoko/image/{source}/{type}/{id}", s.handleShokoImage)
+			r.Get("/shoko/image/{id}", s.handleShokoImage)
 
 			// RSS Rules
 			r.Get("/rss/rules", s.handleListRSSRules)

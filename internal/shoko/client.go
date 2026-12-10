@@ -57,6 +57,9 @@ func (c *Client) doRequest(method, path string, body interface{}) (*http.Respons
 
 // ImportNewFiles triggers Shoko to import only new/unrecognized files.
 // This is much faster than a full scan since it skips files Shoko already knows about.
+//
+// Shoko 6 replaced the old action endpoints with GUID-addressed actions, but
+// keeps this legacy route (GET /api/v3/Action/ImportNewFiles) working.
 func (c *Client) ImportNewFiles() error {
 	if !c.IsConfigured() {
 		return fmt.Errorf("shoko not configured")
@@ -76,14 +79,14 @@ func (c *Client) ImportNewFiles() error {
 	return nil
 }
 
-// ScanImportFolder triggers a full scan of a specific import folder in Shoko.
+// ScanManagedFolder triggers a full scan of a specific managed folder in Shoko.
 // This checks ALL files — prefer ImportNewFiles() for post-link scanning.
-func (c *Client) ScanImportFolder(folderID int) error {
+func (c *Client) ScanManagedFolder(folderID int) error {
 	if !c.IsConfigured() {
 		return fmt.Errorf("shoko not configured")
 	}
 
-	resp, err := c.doRequest("GET", fmt.Sprintf("/api/v3/ImportFolder/%d/Scan", folderID), nil)
+	resp, err := c.doRequest("GET", fmt.Sprintf("/api/v3/ManagedFolder/%d/Scan", folderID), nil)
 	if err != nil {
 		return fmt.Errorf("shoko scan: %w", err)
 	}
@@ -97,19 +100,19 @@ func (c *Client) ScanImportFolder(folderID int) error {
 	return nil
 }
 
-// ScanAllImportFolders triggers a full scan of all import folders.
-func (c *Client) ScanAllImportFolders() error {
+// ScanAllManagedFolders triggers a full scan of all managed folders.
+func (c *Client) ScanAllManagedFolders() error {
 	if !c.IsConfigured() {
 		return fmt.Errorf("shoko not configured")
 	}
 
-	folders, err := c.GetImportFolders()
+	folders, err := c.GetManagedFolders()
 	if err != nil {
 		return err
 	}
 
 	for _, f := range folders {
-		if err := c.ScanImportFolder(f.ID); err != nil {
+		if err := c.ScanManagedFolder(f.ID); err != nil {
 			return fmt.Errorf("scan folder %d (%s): %w", f.ID, f.Name, err)
 		}
 	}
@@ -117,20 +120,21 @@ func (c *Client) ScanAllImportFolders() error {
 	return nil
 }
 
-// ImportFolder represents a Shoko import folder.
-type ImportFolder struct {
-	ID   int    `json:"ID"`
-	Name string `json:"Name"`
-	Path string `json:"Path"`
+// ManagedFolder represents a Shoko managed folder (formerly "import folder").
+type ManagedFolder struct {
+	ID               int    `json:"ID"`
+	Name             string `json:"Name"`
+	Path             string `json:"Path"`
+	WatchForNewFiles bool   `json:"WatchForNewFiles"`
 }
 
-// GetImportFolders returns the list of import folders.
-func (c *Client) GetImportFolders() ([]ImportFolder, error) {
+// GetManagedFolders returns the list of managed folders.
+func (c *Client) GetManagedFolders() ([]ManagedFolder, error) {
 	if !c.IsConfigured() {
 		return nil, fmt.Errorf("shoko not configured")
 	}
 
-	resp, err := c.doRequest("GET", "/api/v3/ImportFolder", nil)
+	resp, err := c.doRequest("GET", "/api/v3/ManagedFolder", nil)
 	if err != nil {
 		return nil, fmt.Errorf("shoko get folders: %w", err)
 	}
@@ -141,7 +145,7 @@ func (c *Client) GetImportFolders() ([]ImportFolder, error) {
 		return nil, fmt.Errorf("shoko get folders failed (status %d): %s", resp.StatusCode, string(body))
 	}
 
-	var folders []ImportFolder
+	var folders []ManagedFolder
 	if err := json.NewDecoder(resp.Body).Decode(&folders); err != nil {
 		return nil, fmt.Errorf("shoko decode folders: %w", err)
 	}
@@ -168,7 +172,7 @@ func (c *Client) TestConnection() error {
 
 	// Then verify auth works by hitting a protected endpoint
 	if c.apiKey != "" {
-		resp2, err := c.doRequest("GET", "/api/v3/ImportFolder", nil)
+		resp2, err := c.doRequest("GET", "/api/v3/ManagedFolder", nil)
 		if err != nil {
 			return fmt.Errorf("shoko auth check: %w", err)
 		}

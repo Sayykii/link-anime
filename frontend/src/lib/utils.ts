@@ -13,21 +13,22 @@ export function formatSize(bytes: number): string {
   return bytes + ' B'
 }
 
-// Build a proxied Shoko image URL. Images are served through our backend.
-export function shokoImageUrl(source: string, type: string, id: number | string): string {
-  return `/api/shoko/image/${source}/${type}/${id}`
+// Build a proxied Shoko image URL. Images are served through our backend,
+// addressed by their GUID (Shoko 6 uses one image system for every source).
+export function shokoImageUrl(uid: string): string {
+  return `/api/shoko/image/${uid}`
 }
 
 // Get the preferred poster URL for a Shoko series, or null if none.
-export function seriesPosterUrl(images: { Posters?: { ID: number | string; Source: string; Preferred: boolean }[] }): string | null {
+export function seriesPosterUrl(images: { Posters?: { UID: string; Preferred: boolean }[] }): string | null {
   if (!images.Posters?.length) return null
   const preferred = images.Posters.find(p => p.Preferred) ?? images.Posters[0]
-  if (!preferred) return null
-  return shokoImageUrl(preferred.Source, 'Poster', preferred.ID)
+  if (!preferred?.UID) return null
+  return shokoImageUrl(preferred.UID)
 }
 
 // Get poster URL from a dashboard episode's SeriesPoster field.
-export function dashboardPosterUrl(poster?: { ID: number | string; Source: string } | null): string | null {
-  if (!poster) return null
-  return shokoImageUrl(poster.Source, 'Poster', poster.ID)
+export function dashboardPosterUrl(poster?: { UID: string } | null): string | null {
+  if (!poster?.UID) return null
+  return shokoImageUrl(poster.UID)
 }
