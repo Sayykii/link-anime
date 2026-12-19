@@ -16,9 +16,11 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 - **Hardlink safety** — warns before removing files that are the last remaining copy (nlink=1)
 - **History** groups links by batch and lets you undo a whole batch or individual files
 - **Check links** reports missing files, changed hardlinks, untracked videos and duplicate season folders
-- **qBittorrent integration** — view active torrents with live progress updates via WebSocket, add torrents by magnet link, search Nyaa directly from the UI
-- **RSS watch rules** — auto-download new episodes from Nyaa RSS based on configurable rules
-- **Shoko Server integration** queues Import New Files after linking
+- **Missing episodes** separates aired episodes from upcoming and undated ones, with transfer progress and editable Nyaa searches
+- **qBittorrent integration** shows live progress, pause and resume controls, stalled downloads and errors
+- **RSS Watch** previews ranked releases and supports approval before downloading, automatic linking and retries
+- **Shoko review** tracks imports, checks file recognition and lets you correct single-episode assignments
+- **Activity** records downloads, RSS decisions, links and Shoko jobs, with unresolved alerts on the dashboard
 - **Notifications** — Discord webhooks, ntfy, or generic webhook on link/download events
 - **Download monitor** — polls qBit every 5s, broadcasts live progress via WebSocket, notifies on completion
 - **Dark mode** with a Steel Ball Run (JoJo) inspired theme
@@ -35,6 +37,26 @@ To correct a completed link, expand its batch in **History**, check the files an
 After undoing a whole batch, choose **Review again** to reopen its downloads in the wizard. For a partial undo, select the affected download in **Link**. Turn on linked downloads if the source is hidden.
 
 Use **Check links** in Library or History to inspect problems. This scan is read-only. Untracked videos can include files you added yourself.
+
+## Finding and tracking episodes
+
+Open **Missing episodes** to see regular episodes without a local file in Shoko. The Missing tab requires a full air date on or before today. Future dates appear under Upcoming. Missing or incomplete dates appear under Undated. Transfer hints use the release title and episode number. Names that differ from the Shoko title can require a manual check in Downloads.
+
+**Search Nyaa** opens an editable search. Review the results before choosing **Add**. Use the torrent menu in Downloads to pause or resume a transfer.
+
+### RSS Watch
+
+New rules created in the app require approval by default. Existing rules keep their automatic download setting. Enter accepted groups and resolutions as comma-separated lists in order of preference. For example, `1080p, 720p` prefers 1080p and accepts 720p. Leaving a list empty accepts any value. Group priority comes first, then quality, then seeders.
+
+Use **Test Query** to preview decisions without submitting a torrent. **Poll Now** runs enabled rules and can start downloads. Review or dismiss pending releases under **Matches**. Releases without a clear episode number require review and manual linking. Approving a download and enabling automatic linking are separate choices.
+
+The app follows the configured qBittorrent category and tracks a release by torrent hash, using a submission tag when the feed provides no hash. It checks unfinished transfers after restart. A successful submission is marked queued until qBittorrent reports progress. Earlier submissions without reliable IDs remain available for manual review and are never replayed on upgrade.
+
+### Activity and Shoko review
+
+Use **Activity → Timeline** for alerts and retries. Dismissing an alert leaves the underlying match or transfer unchanged. Use **Activity → Shoko review** to check import progress and episode matches. An idle job alone does not establish that a file was recognized.
+
+Shoko review compares active History entries by relative path and size, then reads Shoko's episode references. Use **Refresh** after long imports. A series warning can be intentional for a folder containing several seasons or series. Review the file, current assignment and affected locations before confirming a rescan or correction. These actions change Shoko and may require admin permissions. Use Shoko's editor for multi-episode assignments. History undo only removes library links.
 
 ## Stack
 

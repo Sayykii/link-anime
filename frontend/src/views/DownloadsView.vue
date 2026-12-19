@@ -58,6 +58,7 @@ import {
   WifiOff,
   Plus,
   MoreVertical,
+  Pause, Play,
   Trash2,
   X,
 } from 'lucide-vue-next'
@@ -118,6 +119,7 @@ function torrentMatchesStatus(state: string, filter: string): boolean {
   if (filter === 'downloading') return state === 'forcedDL' || state === 'metaDL' || state === 'downloading' || state === 'stalledDL' || state === 'queuedDL' || state === 'checkingDL'
   if (filter === 'seeding') return state === 'forcedUP' || state === 'uploading' || state === 'stalledUP'
   if (filter === 'paused') return /^(paused|stopped)/.test(state)
+  if (filter === 'stalled') return state === 'stalledDL'
   if (filter === 'error') return state === 'error' || state === 'missingFiles'
   return true
 }
@@ -145,26 +147,66 @@ const filteredNyaaResults = computed(() => {
   return nyaaResults.value.filter(r => matchesFilter(r.title, searchQuery.value))
 })
 
+let searchRequest = 0
 async function searchNyaa() {
   if (!nyaaQuery.value) return
+  const current = ++searchRequest
   searchingNyaa.value = true
+  nyaaResults.value = []
+  searched.value = false
   try {
-    nyaaResults.value = await api.searchNyaa(nyaaQuery.value, nyaaFilter.value === 'all' ? undefined : nyaaFilter.value)
+    const results = await api.searchNyaa(nyaaQuery.value, nyaaFilter.value === 'all' ? undefined : nyaaFilter.value)
+    if (current !== searchRequest) return
+    nyaaResults.value = results
     searched.value = true
   } catch (e: unknown) {
     toast.error(e instanceof Error ? e.message : 'Nyaa search failed')
   } finally {
-    searchingNyaa.value = false
+    if (current === searchRequest) searchingNyaa.value = false
   }
 }
 
-async function addTorrent(magnet: string) {
+watch(() => route.query.q, q => {
+  if (typeof q === 'string' && q.trim() && route.query.tab === 'nyaa') {
+    nyaaQuery.value = q
+    searchNyaa()
+  }
+}, { immediate: true })
+
+const submitting = ref(new Set<string>())
+function alreadyAdded(result: NyaaResult) {
+  return submitting.value.has(result.magnet) || torrents.value.some(t =>
+    result.infoHash ? t.hash.toLowerCase() === result.infoHash.toLowerCase() : t.name === result.title)
+}
+
+async function addTorrent(result: NyaaResult) {
+  if (alreadyAdded(result)) return
+  submitting.value.add(result.magnet)
   try {
-    await api.addQbitTorrent(magnet)
-    toast.success('Torrent added to qBittorrent')
+    await api.addQbitTorrent(result.magnet, undefined, result.infoHash, result.title)
+    toast.success('Submitted to qBittorrent')
+    await transfers.refresh()
   } catch (e: unknown) {
     toast.error(e instanceof Error ? e.message : 'Failed to add torrent')
+    submitting.value.delete(result.magnet)
   }
+}
+
+const busy = ref(new Set<string>())
+function canResume(t: TorrentStatus) {
+  return /^(paused|stopped|error|missingFiles)/.test(t.state)
+}
+async function control(t: TorrentStatus) {
+  if (busy.value.has(t.hash)) return
+  busy.value.add(t.hash)
+  const action = canResume(t) ? 'resume' : 'pause'
+  try {
+    await api.control(t.hash, action)
+    toast.success(action === 'resume' ? 'Resume requested' : 'Pause requested')
+    await transfers.refresh()
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : 'Could not change torrent state')
+  } finally { busy.value.delete(t.hash) }
 }
 
 async function addMagnet() {
@@ -221,13 +263,16 @@ function torrentStateLabel(state: string): string {
     queuedDL: 'Queued',
     checkingDL: 'Checking',
     error: 'Error',
+    missingFiles: 'Files missing',
+    forcedDL: 'Downloading',
+    metaDL: 'Getting metadata',
   }
   return map[state] || state
 }
 
 function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline' | 'destructive' {
   if (state === 'downloading') return 'default'
-  if (state === 'error') return 'destructive'
+  if (['error', 'missingFiles', 'stalledDL'].includes(state)) return 'destructive'
   if (state.includes('UP') || state === 'uploading') return 'secondary'
   return 'outline'
 }
@@ -289,6 +334,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
             <option value="downloading">Downloading</option>
             <option value="seeding">Seeding</option>
             <option value="paused">Paused</option>
+            <option value="stalled">Stalled</option>
             <option value="error">Error</option>
           </select>
           <select v-model="torrentSort" class="filter-select" aria-label="Sort torrents">
@@ -398,6 +444,9 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
+                          <DropdownMenuItem :disabled="busy.has(t.hash)" @click="control(t)">
+                            <component :is="canResume(t) ? Play : Pause" class="mr-2 size-4" /> {{ canResume(t) ? 'Resume' : 'Pause' }}
+                          </DropdownMenuItem>
                           <DropdownMenuItem @click="promptDelete(t, false)">
                             <Trash2 class="mr-2 h-4 w-4" />
                             Remove torrent
@@ -431,6 +480,9 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      <DropdownMenuItem :disabled="busy.has(t.hash)" @click="control(t)">
+                        <component :is="canResume(t) ? Play : Pause" class="mr-2 size-4" /> {{ canResume(t) ? 'Resume' : 'Pause' }}
+                      </DropdownMenuItem>
                       <DropdownMenuItem @click="promptDelete(t, false)">
                         <Trash2 class="mr-2 h-4 w-4" />
                         Remove torrent
@@ -510,9 +562,9 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                       <span class="text-green-600">{{ r.seeders }}</span>/<span class="text-red-500">{{ r.leechers }}</span>
                     </TableCell>
                     <TableCell>
-                      <Button size="sm" variant="outline" :disabled="transfers.status === 'unconfigured'" @click="addTorrent(r.magnet)" class="gap-1">
+                      <Button size="sm" variant="outline" :disabled="transfers.status === 'unconfigured' || alreadyAdded(r)" @click="addTorrent(r)" class="gap-1">
                         <Download class="h-3 w-3" />
-                        Add
+                        {{ alreadyAdded(r) ? 'In qBittorrent' : 'Add' }}
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -535,9 +587,9 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                       <span class="text-green-600">{{ r.seeders }}</span>/<span class="text-red-500">{{ r.leechers }}</span>
                     </span>
                   </div>
-                  <Button size="sm" variant="outline" :disabled="transfers.status === 'unconfigured'" @click="addTorrent(r.magnet)" class="gap-1">
+                  <Button size="sm" variant="outline" :disabled="transfers.status === 'unconfigured' || alreadyAdded(r)" @click="addTorrent(r)" class="gap-1">
                     <Download class="h-3 w-3" />
-                    Add
+                    {{ alreadyAdded(r) ? 'In qBittorrent' : 'Add' }}
                   </Button>
                 </div>
               </div>

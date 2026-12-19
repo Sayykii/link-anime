@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useTransfers } from '@/stores/transfers'
+import { episodeState, episodeSearch, indexTransfers, transferLabel } from '@/lib/episodes'
 import { useLibraryStore } from '@/stores/library'
 import FolderPanel from '@/components/library/FolderPanel.vue'
 import { useApi } from '@/composables/useApi'
@@ -85,9 +87,17 @@ const rating = computed(() => {
   return (r.Value / (r.MaxValue / 10)).toFixed(1)
 })
 
+const transfers = useTransfers()
+const lookup = computed(() => indexTransfers(transfers.torrents))
+function download(ep: ShokoEpisode) {
+  if (!series.value || !ep.AniDB || ep.Size) return
+  const t = lookup.value(series.value.Name, ep.AniDB.EpisodeNumber, series.value.AniDB?.Title)
+  return t && transferLabel(t)
+}
+
 const episodeStats = computed(() => {
   const local = episodes.value.filter(e => e.Size > 0).length
-  const missing = episodes.value.filter(e => e.Size === 0).length
+  const missing = episodes.value.filter(e => e.Size === 0 && episodeState(e.AniDB?.AirDate) === 'Missing').length
   const watched = episodes.value.filter(e => e.Watched !== null).length
   return { local, missing, watched, total: episodes.value.length }
 })
@@ -167,10 +177,10 @@ function formatAirDate(dateStr?: string): string {
               <Eye class="h-4 w-4 text-muted-foreground" />
               <span><strong>{{ episodeStats.watched }}</strong> watched</span>
             </div>
-            <div v-if="episodeStats.missing" class="flex items-center gap-1.5 text-destructive">
+            <RouterLink v-if="episodeStats.missing" :to="{path: '/missing', query: {series: seriesId}}" class="flex items-center gap-1.5 text-destructive hover:underline">
               <AlertCircle class="h-4 w-4" />
               <span><strong>{{ episodeStats.missing }}</strong> missing</span>
-            </div>
+            </RouterLink>
           </div>
 
           <!-- Description -->
@@ -213,7 +223,6 @@ function formatAirDate(dateStr?: string): string {
               <TableRow
                 v-for="ep in episodes"
                 :key="ep.IDs.ID"
-                :class="{ 'opacity-50': ep.Size === 0 }"
               >
                 <TableCell class="font-mono text-sm tabular-nums">
                   {{ ep.AniDB?.EpisodeNumber ?? ep.IDs.ID }}
@@ -228,7 +237,9 @@ function formatAirDate(dateStr?: string): string {
                 </TableCell>
                 <TableCell class="text-center">
                   <Badge v-if="ep.Size > 0" variant="secondary" class="text-xs">Local</Badge>
-                  <Badge v-else variant="destructive" class="text-xs">Missing</Badge>
+                  <RouterLink v-else-if="download(ep)" class="text-xs text-primary hover:underline" to="/downloads?tab=torrents">{{ download(ep) }}</RouterLink>
+                  <RouterLink v-else-if="ep.AniDB && episodeState(ep.AniDB.AirDate) === 'Missing'" class="text-xs text-primary hover:underline" :to="episodeSearch(series.Name, ep.AniDB.EpisodeNumber)">Missing · Search</RouterLink>
+                  <Badge v-else variant="outline">{{ episodeState(ep.AniDB?.AirDate) }}</Badge>
                 </TableCell>
                 <TableCell class="hidden text-center sm:table-cell">
                   <Eye v-if="ep.Watched" class="h-4 w-4 text-primary mx-auto" />

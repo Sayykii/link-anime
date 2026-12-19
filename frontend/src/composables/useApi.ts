@@ -1,4 +1,4 @@
-import type { LinkBatch, HistoryFile, HealthReport, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
+import type { Decision, Activity, Gap, ShokoReview, ImportState, LinkBatch, HistoryFile, HealthReport, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
 
 export class ApiError extends Error {
   status: number
@@ -93,7 +93,7 @@ export function useApi() {
 
     // qBittorrent
     getQbitTorrents: (category?: string) => request<TorrentStatus[]>('GET', `/qbit/torrents${category ? `?category=${encodeURIComponent(category)}` : ''}`),
-    addQbitTorrent: (magnet: string, category?: string) => request<{ ok: boolean }>('POST', '/qbit/add', { magnet, category }),
+    addQbitTorrent: (magnet: string, category?: string, infoHash?: string, title?: string) => request<{ ok: boolean }>('POST', '/qbit/add', { magnet, category, infoHash, title }),
     deleteQbitTorrent: (hash: string, deleteFiles = false) => request<{ ok: boolean }>('DELETE', '/qbit/delete', { hash, deleteFiles }),
     testQbit: ({ qbitUrl, qbitUser, qbitPass }: Settings) => request<{ ok: boolean }>('POST', '/qbit/test', { qbitUrl, qbitUser, qbitPass }),
 
@@ -113,8 +113,21 @@ export function useApi() {
     saveFolderMatch: (path: string, shokoId: number | null) => request<{ ok: boolean }>('PUT', '/shoko/folder-map', { path, shokoId }),
     shokoFolderMap: () => request<Record<string, { shokoId: number; name: string; posterUrl?: string }>>('GET', '/shoko/folder-map'),
 
+    activity: (attention = false, kind = '', before = 0, limit = 50) =>
+      request<Activity[]>('GET', `/activity?attention=${attention}&kind=${kind}&before=${before}&limit=${limit}`),
+    dismiss: (id: number) => request<boolean>('POST', '/activity/dismiss', { id }),
+    gaps: () => request<Gap[]>('GET', '/shoko/gaps'),
+    review: (refresh = false) => request<ShokoReview[]>('GET', '/shoko/review?refresh=' + refresh),
+    importStatus: () => request<ImportState>('GET', '/shoko/import'),
+    importFiles: () => request<boolean>('POST', '/shoko/import'),
+    correct: (file: ShokoReview, action: 'assign' | 'rescan', series?: number, episode?: number) =>
+      request<boolean>('POST', '/shoko/correct', { id: file.id, revision: file.revision, action, series, episode }),
+    control: (hash: string, action: 'pause' | 'resume') => request<boolean>('POST', '/qbit/control', { hash, action }),
+    actOnMatch: ({ id, status }: Pick<RSSMatch, 'id' | 'status'>, action: 'approve' | 'retry' | 'dismiss') =>
+      request<boolean>('POST', '/rss/matches/action', { id, status, action }),
+
     // RSS Rules
-    testRSSRule: (rule: Partial<RSSRule>) => request<NyaaResult[]>('POST', '/rss/rules/test', rule),
+    testRSSRule: (rule: Partial<RSSRule>) => request<Decision[]>('POST', '/rss/rules/test', rule),
     listRSSRules: () => request<RSSRule[]>('GET', '/rss/rules'),
     getRSSRule: (id: number) => request<RSSRule>('GET', `/rss/rule?id=${id}`),
     createRSSRule: (rule: Omit<RSSRule, 'id' | 'createdAt' | 'lastCheck' | 'matchCount'>) => request<RSSRule>('POST', '/rss/rules', rule),

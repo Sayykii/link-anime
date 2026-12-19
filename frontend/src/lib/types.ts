@@ -100,6 +100,7 @@ export interface Settings {
 }
 
 export interface TorrentStatus {
+  releaseTitle?: string
   name: string
   hash: string
   state: string
@@ -112,6 +113,7 @@ export interface TorrentStatus {
 }
 
 export interface NyaaResult {
+  infoHash?: string
   title: string
   magnet: string
   size: string
@@ -133,6 +135,7 @@ export interface LinkProgress {
 }
 
 export interface RSSRule {
+  approval: boolean
   id: number
   name: string
   query: string
@@ -158,7 +161,9 @@ export interface RSSMatch {
   hash: string
   torrentName: string
   matched: string
-  status: 'downloaded' | 'linked' | 'failed' | 'pending'
+  reason: string
+  infoHash: string
+  status: 'legacy' | 'pending' | 'queued' | 'downloading' | 'complete' | 'linked' | 'skipped' | 'dismissed' | 'failed' | 'transfer_failed' | 'link_failed'
   ruleName: string
 }
 
@@ -367,4 +372,47 @@ export interface HealthReport {
     related?: string
     batchId?: string
   }[]
+}
+
+export interface Decision extends NyaaResult {
+  action: 'skip' | 'review' | 'queue'
+  reason: string
+}
+
+export interface Activity {
+  ref?: string
+  matchId?: number
+  matchStatus?: RSSMatch['status']
+  id: number
+  created: string
+  kind: string
+  title: string
+  detail: string
+  attention: boolean
+  target: string
+}
+
+export interface Gap {
+  id: number
+  series: number
+  title: string
+  number: number
+  date: string | null
+}
+
+export interface ShokoReview {
+  id: number
+  path: string
+  batch?: string
+  status: 'unrecognized' | 'recognized' | 'different' | 'not-found' | 'missing-local' | 'ignored' | 'ambiguous'
+  matches: { series: number; episode: number; name: string }[]
+  expected?: string
+  revision?: string
+  locations: number
+}
+
+export interface ImportState {
+  state: string
+  progress: number | null
+  lastRunAt: string | null
 }

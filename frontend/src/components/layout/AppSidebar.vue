@@ -13,6 +13,8 @@ import {
   Link,
   Download,
   Rss,
+  Activity,
+  ListVideo,
   History,
   Settings,
   LogOut,
@@ -49,9 +51,11 @@ function handleLogoClick() {
 const navItems = [
   { name: 'Dashboard', path: '/', icon: LayoutDashboard },
   { name: 'Library', path: '/library', icon: Library },
+  { name: 'Missing episodes', path: '/missing', icon: ListVideo },
   { name: 'Link', path: '/link', icon: Link },
   { name: 'Downloads', path: '/downloads', icon: Download },
   { name: 'RSS Watch', path: '/rss', icon: Rss },
+  { name: 'Activity', path: '/activity', icon: Activity },
   { name: 'History', path: '/history', icon: History },
 ]
 

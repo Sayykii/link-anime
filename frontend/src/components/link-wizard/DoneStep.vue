@@ -48,6 +48,7 @@ const failed = computed(() => props.batch.results.flatMap((row, i) => row.failed
       <Button :variant="failed.length ? 'outline' : 'default'" @click="$emit('reset')">Link another batch</Button>
       <Button variant="outline" as-child><RouterLink to="/library">View Library</RouterLink></Button>
       <Button variant="ghost" as-child><RouterLink to="/history"><History /> History</RouterLink></Button>
+      <Button v-if="batch.id && removed.size < linked" variant="ghost" as-child><RouterLink to="/activity?tab=shoko">Check Shoko</RouterLink></Button>
     </div>
     <UndoDialog v-if="undoOpen && batch.id" :batch-id="batch.id" @close="undoOpen = false" @complete="removed = new Set([...removed, ...$event])" />
   </section>

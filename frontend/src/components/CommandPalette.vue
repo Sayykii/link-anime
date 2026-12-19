@@ -17,6 +17,8 @@ import {
   Link,
   Download,
   Rss,
+  Activity,
+  ListVideo,
   History,
   Settings,
   Tv,
@@ -31,9 +33,11 @@ const library = useLibraryStore()
 const navigationItems = [
   { name: 'Dashboard', path: '/', icon: LayoutDashboard },
   { name: 'Library', path: '/library', icon: Library },
+  { name: 'Missing episodes', path: '/missing', icon: ListVideo },
   { name: 'Link Wizard', path: '/link', icon: Link },
   { name: 'Downloads', path: '/downloads', icon: Download },
   { name: 'RSS Watch', path: '/rss', icon: Rss },
+  { name: 'Activity', path: '/activity', icon: Activity },
   { name: 'History', path: '/history', icon: History },
   { name: 'Settings', path: '/settings', icon: Settings },
 ]

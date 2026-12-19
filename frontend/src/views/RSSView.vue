@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { useRoute } from 'vue-router'
+import { useWebSocket } from '@/composables/useWebSocket'
+import { useTransfers } from '@/stores/transfers'
+import { transferLabel } from '@/lib/episodes'
+import { useDebounceFn } from '@vueuse/core'
+import { ref, onMounted, computed, watch } from 'vue'
 import { useApi } from '@/composables/useApi'
-import type { RSSRule, RSSMatch, NyaaResult } from '@/lib/types'
+import type { RSSRule, RSSMatch, Decision } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
@@ -52,7 +56,33 @@ const rules = ref<RSSRule[]>([])
 const matches = ref<RSSMatch[]>([])
 const loading = ref(true)
 const polling = ref(false)
-const activeTab = ref('rules')
+const route = useRoute()
+const activeTab = ref(route.query.tab === 'matches' ? 'matches' : 'rules')
+const transfers = useTransfers()
+const busy = ref(0)
+const needsReview = ref(false)
+const limit = ref(100)
+const progress = computed(() => new Map(transfers.torrents.map(t => [t.hash.toLowerCase(), transferLabel(t)])))
+const requiresAction = (m: RSSMatch) => m.status === 'pending' || m.status.endsWith('failed')
+const statusText: Record<RSSMatch['status'], string> = {
+  legacy: 'Earlier match', pending: 'Awaiting approval', queued: 'Queued', downloading: 'In qBittorrent', complete: 'Downloaded',
+  linked: 'Linked', failed: 'Submission failed', transfer_failed: 'Transfer failed', link_failed: 'Link failed',
+  dismissed: 'Dismissed', skipped: 'Skipped',
+}
+const labels: Record<Decision['action'], string> = { queue: 'Queue', review: 'Review', skip: 'Skip' }
+const refreshMatches = useDebounceFn(() => loadData(false), 350)
+useWebSocket().on('rss_match', refreshMatches)
+async function act(match: RSSMatch, action: 'approve' | 'dismiss' | 'retry') {
+  busy.value = match.id
+  try {
+    await api.actOnMatch(match, action)
+    await loadData(false)
+    const result = matches.value.find(m => m.id === match.id)
+    if (result && requiresAction(result)) toast.warning(result.reason)
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : 'Could not update this match')
+  } finally { busy.value = 0 }
+}
 const filterRuleId = ref<number | null>(null)
 
 // Dialog state
@@ -69,7 +99,7 @@ const showClearDialog = ref(false)
 const clearingRule = ref<RSSRule | null>(null)
 
 // Test query
-const testResults = ref<NyaaResult[] | null>(null)
+const testResults = ref<Decision[] | null>(null)
 const testLoading = ref(false)
 
 // Form fields
@@ -84,6 +114,7 @@ const form = ref({
   filter: 'noremakes',
   category: '1_2',
   groups: '',
+  approval: true,
   autoLink: true,
   enabled: true,
 })
@@ -93,7 +124,7 @@ const matchSearch = ref('')
 const matchDateFilter = ref('all') // 'all' | '24h' | '7d' | '30d'
 
 const filteredMatches = computed(() => {
-  let items = matches.value
+  let items = needsReview.value ? matches.value.filter(requiresAction) : matches.value
   if (filterRuleId.value) {
     items = items.filter(m => m.ruleId === filterRuleId.value)
   }
@@ -116,19 +147,22 @@ onMounted(async () => {
   await loadData()
 })
 
-async function loadData() {
-  loading.value = true
+let request = 0
+async function loadData(showLoader = true) {
+  const current = ++request
+  if (showLoader) loading.value = true
   try {
     const [rulesData, matchesData] = await Promise.all([
       api.listRSSRules(),
-      api.listRSSMatches(),
+      api.listRSSMatches(undefined, limit.value),
     ])
+    if (current !== request) return
     rules.value = rulesData
     matches.value = matchesData
   } catch (err: any) {
     toast.error('Failed to load RSS data', { description: err.message })
   } finally {
-    loading.value = false
+    if (current === request) loading.value = false
   }
 }
 
@@ -146,6 +180,7 @@ function openCreateDialog() {
     filter: 'noremakes',
     category: '1_2',
     groups: '',
+    approval: true,
     autoLink: true,
     enabled: true,
   }
@@ -166,6 +201,7 @@ function openEditDialog(rule: RSSRule) {
     filter: rule.filter || 'noremakes',
     category: rule.category || '1_2',
     groups: rule.groups || '',
+    approval: rule.approval,
     autoLink: rule.autoLink,
     enabled: rule.enabled,
   }
@@ -199,6 +235,8 @@ async function saveRule() {
   }
 }
 
+let previewRequest = 0
+watch(form, () => { previewRequest++; testResults.value = null; testLoading.value = false }, { deep: true })
 async function testQuery() {
   if (!form.value.query) {
     toast.error('Enter a query first')
@@ -207,7 +245,9 @@ async function testQuery() {
   testLoading.value = true
   testResults.value = null
   try {
-    testResults.value = await api.testRSSRule(form.value)
+    const current = ++previewRequest
+    const results = await api.testRSSRule(form.value)
+    if (current === previewRequest) testResults.value = results
   } catch (err: any) {
     toast.error('Test failed', { description: err.message })
   } finally {
@@ -279,18 +319,8 @@ function formatDate(dateStr: string | undefined) {
   return d.toLocaleString()
 }
 
-function statusColor(status: string) {
-  switch (status) {
-    case 'downloaded': return 'default'
-    case 'linked': return 'secondary'
-    case 'failed': return 'destructive'
-    case 'pending': return 'outline'
-    default: return 'default'
-  }
-}
-
 const filterLabel: Record<string, string> = {
-  '': 'All',
+  'all': 'All',
   'noremakes': 'No Remakes',
   'trusted': 'Trusted Only',
 }
@@ -305,11 +335,11 @@ const categoryLabel: Record<string, string> = {
 
 <template>
   <div class="space-y-6">
-    <div class="flex items-center justify-between">
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="font-display text-3xl tracking-wider uppercase">RSS Watch</h1>
         <p class="text-muted-foreground text-sm mt-1">
-          Auto-download new episodes from Nyaa RSS feeds
+          Choose releases to review or queue automatically.
         </p>
       </div>
       <div class="flex gap-2">
@@ -355,11 +385,12 @@ const categoryLabel: Record<string, string> = {
         <div v-else class="grid gap-4">
           <Card v-for="rule in rules" :key="rule.id" glass :class="{ 'opacity-50': !rule.enabled }">
             <CardHeader class="pb-3">
-              <div class="flex items-center justify-between">
-                <div class="flex items-center gap-3">
-                  <CardTitle class="text-base">{{ rule.name }}</CardTitle>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex min-w-0 flex-wrap items-center gap-2">
+                  <CardTitle class="wrap-anywhere text-base">{{ rule.name }}</CardTitle>
                   <Badge v-if="rule.enabled" variant="default" class="text-xs">Active</Badge>
                   <Badge v-else variant="secondary" class="text-xs">Disabled</Badge>
+                  <Badge v-if="rule.approval" variant="outline">Review first</Badge>
                   <Badge v-if="rule.autoLink" variant="outline" class="text-xs gap-1">
                     <Link class="h-3 w-3" />
                     Auto-link
@@ -387,7 +418,7 @@ const categoryLabel: Record<string, string> = {
                   </Button>
                 </div>
               </div>
-              <CardDescription class="mt-1">
+              <CardDescription class="mt-1 wrap-anywhere">
                 Query: <code class="bg-muted px-1 py-0.5 rounded text-xs">{{ rule.query }}</code>
                 <span v-if="rule.resolution" class="ml-2">
                   Res: <code class="bg-muted px-1 py-0.5 rounded text-xs">{{ rule.resolution }}</code>
@@ -407,7 +438,7 @@ const categoryLabel: Record<string, string> = {
               </CardDescription>
             </CardHeader>
             <CardContent class="pt-0">
-              <div class="flex gap-6 text-sm text-muted-foreground">
+              <div class="flex flex-wrap gap-x-6 gap-y-2 wrap-anywhere text-sm text-muted-foreground">
                 <div>
                   <span class="font-medium text-foreground">Show:</span> {{ rule.showName }}
                 </div>
@@ -428,8 +459,12 @@ const categoryLabel: Record<string, string> = {
 
       <!-- Matches Tab -->
       <TabsContent value="matches" class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <label class="flex items-center gap-2"><input v-model="needsReview" type="checkbox" class="size-4 accent-primary" /> Needs review ({{ matches.filter(requiresAction).length }})</label>
+          <Button size="sm" variant="outline" @click="loadData(false)"><RefreshCw /> Refresh</Button>
+        </div>
         <!-- Filter bar -->
-        <div class="sticky-filter flex flex-col sm:flex-row sm:items-center gap-3">
+        <div class="sticky-filter flex flex-col lg:flex-row lg:items-center gap-3">
           <div class="relative flex-1 max-w-sm">
             <Search class="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input v-model="matchSearch" placeholder="Search matches..." class="pl-9 h-9" />
@@ -479,36 +514,35 @@ const categoryLabel: Record<string, string> = {
           <p class="text-sm mt-1">Matches appear when RSS polls find new torrents matching your rules</p>
         </div>
 
-        <div v-else class="rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Title</TableHead>
-                <TableHead class="w-32">Rule</TableHead>
-                <TableHead class="w-28">Status</TableHead>
-                <TableHead class="w-40">Matched</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow v-for="match in filteredMatches" :key="match.id">
-                <TableCell class="max-w-md truncate font-mono text-xs" :title="match.title">
-                  {{ match.title }}
-                </TableCell>
-                <TableCell>
-                  <Badge variant="outline" class="text-xs">{{ match.ruleName }}</Badge>
-                </TableCell>
-                <TableCell>
-                  <Badge :variant="statusColor(match.status) as any" class="text-xs capitalize">
-                    {{ match.status }}
-                  </Badge>
-                </TableCell>
-                <TableCell class="text-xs text-muted-foreground">
-                  {{ formatDate(match.matched) }}
-                </TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
+        <div v-else class="divide-y rounded-xl border bg-card">
+          <article v-for="match in filteredMatches" :key="match.id" class="flex flex-wrap items-center gap-3 px-4 py-4">
+            <div class="min-w-0 flex-1 basis-72 space-y-1">
+              <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <Badge :variant="match.status.endsWith('failed') ? 'destructive' : 'secondary'">{{ statusText[match.status] }}</Badge>
+                <span class="wrap-anywhere">{{ match.ruleName }}</span>
+                <time>{{ formatDate(match.matched) }}</time>
+              </div>
+              <p class="wrap-anywhere text-sm font-medium">{{ match.title }}</p>
+              <p class="wrap-anywhere text-xs text-muted-foreground">{{ match.reason }}</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <RouterLink v-if="['legacy','queued','downloading','transfer_failed'].includes(match.status)" to="/downloads?tab=torrents" class="text-sm text-primary hover:underline">
+                {{ progress.get(match.infoHash) ?? 'View transfers' }}
+              </RouterLink>
+              <Button v-if="match.status === 'complete' || match.status === 'link_failed'" size="sm" variant="outline" as-child>
+                <RouterLink :to="{ path: '/link', query: { source: match.torrentName } }">Review links</RouterLink>
+              </Button>
+              <template v-if="requiresAction(match)">
+                <Button size="sm" variant="ghost" :disabled="!!busy" @click="act(match, 'dismiss')">Dismiss</Button>
+                <Button size="sm" :disabled="!!busy" @click="act(match, match.status === 'pending' ? 'approve' : 'retry')">
+                  <Loader2 v-if="busy === match.id" class="animate-spin" />
+                  {{ match.status === 'pending' ? 'Approve download' : match.status === 'link_failed' ? 'Retry link' : 'Retry download' }}
+                </Button>
+              </template>
+            </div>
+          </article>
         </div>
+        <Button v-if="matches.length >= limit" variant="outline" @click="limit += 100; loadData(false)">Load older matches</Button>
       </TabsContent>
     </Tabs>
 
@@ -534,7 +568,7 @@ const categoryLabel: Record<string, string> = {
             <p class="text-xs text-muted-foreground">Same query you'd type on nyaa.si search</p>
           </div>
 
-          <div class="grid grid-cols-2 gap-4">
+          <div class="grid gap-4 sm:grid-cols-2">
             <div class="grid gap-2">
               <Label>Nyaa Filter</Label>
               <Select v-model="form.filter">
@@ -543,7 +577,7 @@ const categoryLabel: Record<string, string> = {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="noremakes">No Remakes</SelectItem>
-                  <SelectItem value="">All</SelectItem>
+                  <SelectItem value="all">All</SelectItem>
                   <SelectItem value="trusted">Trusted Only</SelectItem>
                 </SelectContent>
               </Select>
@@ -567,7 +601,7 @@ const categoryLabel: Record<string, string> = {
           <div class="grid gap-2">
             <Label for="groups">Release Groups</Label>
             <Input id="groups" v-model="form.groups" placeholder="e.g. SubsPlease, VARYG, Erai-raws" />
-            <p class="text-xs text-muted-foreground">Comma-separated. Only grab releases that contain one of these group names. Leave empty to accept all.</p>
+            <p class="text-xs text-muted-foreground">Enter accepted groups in order of preference. Leave empty for any group.</p>
           </div>
 
           <Separator />
@@ -578,7 +612,7 @@ const categoryLabel: Record<string, string> = {
             <p class="text-xs text-muted-foreground">The folder name in your media library</p>
           </div>
 
-          <div class="grid grid-cols-2 gap-4">
+          <div class="grid gap-4 sm:grid-cols-2">
             <div class="grid gap-2">
               <Label>Media Type</Label>
               <Select v-model="form.mediaType">
@@ -599,28 +633,22 @@ const categoryLabel: Record<string, string> = {
 
           <Separator />
 
-          <div class="grid grid-cols-2 gap-4">
+          <div class="grid gap-4 sm:grid-cols-2">
             <div class="grid gap-2">
               <Label for="minSeeders">Min Seeders</Label>
               <Input id="minSeeders" type="number" v-model.number="form.minSeeders" min="0" />
             </div>
             <div class="grid gap-2">
-              <Label for="resolution">Resolution Filter</Label>
-              <Select v-model="form.resolution">
-                <SelectTrigger>
-                  <SelectValue placeholder="Any" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">Any</SelectItem>
-                  <SelectItem value="1080p">1080p</SelectItem>
-                  <SelectItem value="720p">720p</SelectItem>
-                  <SelectItem value="480p">480p</SelectItem>
-                  <SelectItem value="2160p">4K (2160p)</SelectItem>
-                </SelectContent>
-              </Select>
+              <Label for="resolution">Preferred quality</Label>
+              <Input id="resolution" v-model="form.resolution" placeholder="1080p, 720p" />
             </div>
           </div>
 
+          <p class="text-xs text-muted-foreground">List qualities in order, separated by commas. Group takes priority, then quality, then seeders. Unclear episode numbers always go to review.</p>
+          <label class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border p-3">
+            <span class="text-sm font-medium">Approve each download first</span>
+            <input v-model="form.approval" type="checkbox" class="size-4 accent-primary" />
+          </label>
           <label class="flex items-center justify-between rounded-lg border p-3 cursor-pointer">
             <div>
               <span class="text-sm font-medium">Auto-link</span>
@@ -641,16 +669,12 @@ const categoryLabel: Record<string, string> = {
             <div v-if="testResults.length === 0" class="text-center py-4 text-sm text-muted-foreground">
               No results match this query and filters
             </div>
-            <div v-else class="max-h-48 overflow-y-auto rounded border">
-              <Table>
-                <TableBody>
-                  <TableRow v-for="(r, i) in testResults" :key="i" class="text-xs">
-                    <TableCell class="max-w-xs truncate py-1.5" :title="r.title">{{ r.title }}</TableCell>
-                    <TableCell class="w-16 py-1.5 text-muted-foreground">{{ r.size }}</TableCell>
-                    <TableCell class="w-12 py-1.5 text-muted-foreground">{{ r.seeders }}S</TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
+            <div v-else class="max-h-64 divide-y overflow-y-auto rounded-lg border">
+              <div v-for="(r, i) in testResults" :key="i" class="space-y-1 p-3 text-xs">
+                <p class="wrap-anywhere font-medium">{{ r.title }}</p>
+                <p><strong :class="r.action !== 'skip' && 'text-primary'">{{ labels[r.action] }}</strong> · {{ r.reason }}</p>
+                <p class="text-muted-foreground">{{ r.size }} · {{ r.seeders }} seeders</p>
+              </div>
             </div>
           </div>
         </div>

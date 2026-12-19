@@ -30,7 +30,13 @@ const { state: local, error: localError, execute: readStats } = useAsyncState(ap
 const { state: dashboard, error: shokoError, execute: readShoko } = useAsyncState(api.shokoDashboard, null, panel)
 const { state: rules, error: rssError, execute: readRules } = useAsyncState(api.listRSSRules, null, panel)
 
+const { state: attention, execute: readAttention } = useAsyncState(() => api.activity(true, '', 0, 4), [], panel)
+on('rss_match', () => readAttention())
+on('shoko_import', () => readAttention())
+on('shoko_verified', () => { readAttention(); readShoko() })
+
 function refresh() {
+  readAttention()
   readDownloads()
   readStats()
   readHistory()
@@ -63,7 +69,7 @@ const rssStatus = computed(() => {
   return active.length + (active.length === 1 ? ' active rule' : ' active rules')
 })
 const integrations = computed(() => [
-  { name: 'Shoko', text: shokoStatus.value, to: '/settings', ok: shokoStatus.value === 'Connected' },
+  { name: 'Shoko', text: shokoStatus.value, to: shokoOff.value ? '/settings' : '/activity?tab=shoko', ok: shokoStatus.value === 'Connected' },
   { name: 'qBittorrent', text: { checking: 'Checking', ready: transfers.live ? 'Live' : 'Connected', unconfigured: 'Not configured', offline: 'Unavailable' }[transfers.status],
     to: transfers.status === 'ready' ? '/downloads?tab=torrents' : '/settings', ok: transfers.status === 'ready' },
   { name: 'RSS', text: rssStatus.value, to: '/rss', ok: /^\d/.test(rssStatus.value) },
@@ -112,12 +118,23 @@ function dateLabel(value?: string) {
       {{ stats ? 'Some Shoko sections are unavailable.' : 'Shoko stats unavailable. Using the local library.' }}
       <button class="ml-1 underline" @click="readShoko()">Retry</button>
     </p>
+    <section v-if="attention.length" class="rounded-xl border border-amber-500/40 bg-card p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="font-semibold">Needs attention</h2>
+        <RouterLink class="text-sm text-primary hover:underline" to="/activity?attention=true">View all</RouterLink>
+      </div>
+      <RouterLink v-for="event in attention.slice(0, 3)" :key="event.id" :to="event.target" class="mt-3 flex items-center gap-3 text-sm hover:text-primary">
+        <span class="size-2 shrink-0 rounded-full bg-amber-500" />
+        <span class="min-w-0 flex-1"><span class="block truncate">{{ event.title }}</span><span class="block truncate text-xs text-muted-foreground">{{ event.detail }}</span></span>
+        <ArrowRight class="size-4" />
+      </RouterLink>
+    </section>
     <div v-if="counts.length" class="grid grid-cols-2 gap-4 rounded-xl border bg-card p-4 sm:flex sm:flex-wrap sm:justify-between sm:px-6">
       <div v-for="[label, value] in counts" :key="label">
         <p class="text-xs text-muted-foreground">{{ label }}</p>
         <p class="mt-1 text-xl font-semibold tabular-nums">{{ value }}</p>
       </div>
-      <RouterLink v-if="missing != null" to="/library?filter=incomplete" class="group">
+      <RouterLink v-if="missing != null" to="/missing" class="group">
         <p class="text-xs text-muted-foreground">Missing episodes</p>
         <p class="mt-1 flex items-center gap-2 text-xl font-semibold group-hover:underline">{{ missing }} <ArrowRight class="size-4 text-primary" /></p>
       </RouterLink>
