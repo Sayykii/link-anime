@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { FolderOpen, FileVideo, Link, Loader2, Search, X, Eye, EyeOff, Check, CheckCircle } from 'lucide-vue-next'
+import { linkStatus } from '@/lib/downloads'
 import { formatSize } from '@/lib/utils'
 
 type LinkedSource = { id: number; mediaType: string; showName: string; season?: number }
@@ -30,7 +31,7 @@ defineEmits<{
 
 <template>
   <Card glass>
-    <CardHeader class="flex flex-row items-center justify-between">
+    <CardHeader class="flex flex-row flex-wrap items-center justify-between gap-3">
       <div>
         <CardTitle>Select Source</CardTitle>
         <CardDescription>Choose downloads to link into your library</CardDescription>
@@ -73,7 +74,7 @@ defineEmits<{
           >
             <Eye v-if="showLinked" class="h-3.5 w-3.5" />
             <EyeOff v-else class="h-3.5 w-3.5" />
-            <span class="hidden sm:inline">{{ showLinked ? 'Showing linked' : 'Hiding linked' }}</span>
+            <span>{{ showLinked ? 'Showing linked' : 'Hiding linked' }}</span>
           </Button>
         </div>
         <div v-if="sourceFilter && !filteredSources.length" class="text-center text-muted-foreground py-8">
@@ -82,6 +83,7 @@ defineEmits<{
             <Button variant="outline" size="sm" @click="$emit('update:sourceFilter', '')">Clear filter</Button>
           </div>
         </div>
+        <p v-else-if="!filteredSources.length" class="text-sm text-muted-foreground">No unlinked videos. Show linked downloads to review them.</p>
         <div v-else class="space-y-2">
           <div
             v-for="item in filteredSources"
@@ -93,7 +95,8 @@ defineEmits<{
             ]"
           >
             <button
-              class="shrink-0 h-5 w-5 rounded border-2 flex items-center justify-center transition-colors"
+              role="checkbox" :aria-checked="selectedSources.has(item.path)" :aria-label="'Select ' + item.name"
+              class="shrink-0 h-6 w-6 rounded border-2 flex items-center justify-center transition-colors"
               :class="selectedSources.has(item.path) ? 'bg-primary border-primary text-primary-foreground' : 'border-muted-foreground/40 hover:border-primary'"
               @click.stop="$emit('toggle-source', item)"
             >
@@ -101,7 +104,7 @@ defineEmits<{
             </button>
             <button
               class="flex items-center gap-3 min-w-0 flex-1 text-left hover:opacity-80"
-              @click="$emit('select-source', item)"
+              @click="selectedSources.size ? $emit('toggle-source', item) : $emit('select-source', item)"
             >
               <FolderOpen v-if="item.isDir" class="h-5 w-5 shrink-0" :class="item.linked ? 'text-green-500' : 'text-muted-foreground'" />
               <FileVideo v-else class="h-5 w-5 shrink-0" :class="item.linked ? 'text-green-500' : 'text-muted-foreground'" />
@@ -110,7 +113,7 @@ defineEmits<{
                   <span class="truncate font-medium">{{ item.name }}</span>
                   <Badge v-if="item.linked" variant="outline" class="shrink-0 gap-1 text-green-600 border-green-500/30 text-xs">
                     <CheckCircle class="h-3 w-3" />
-                    Linked
+                    {{ linkStatus(item) }}
                   </Badge>
                 </div>
                 <div class="text-sm text-muted-foreground">

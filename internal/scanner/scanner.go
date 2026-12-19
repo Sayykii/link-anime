@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"link-anime/internal/models"
+	"link-anime/internal/parser"
 )
 
 // videoRe matches video file extensions.
@@ -147,39 +148,30 @@ func ScanDownloads(downloadDir string) ([]models.DownloadItem, error) {
 	for _, entry := range entries {
 		fullPath := filepath.Join(downloadDir, entry.Name())
 
+		item := models.DownloadItem{Name: entry.Name(), Path: fullPath, IsDir: entry.IsDir(), Seasons: []int{}}
 		if entry.IsDir() {
-			vc := countVideos(fullPath)
-			size := dirSize(fullPath)
-			seasonDirs := FindSeasonDirs(fullPath)
-			seasons := make([]int, 0, len(seasonDirs))
-			for n := range seasonDirs {
-				seasons = append(seasons, n)
+			item.VideoCount, item.LinkedCount, item.Size = downloadStats(fullPath)
+			for number := range FindSeasonDirs(fullPath) {
+				item.Seasons = append(item.Seasons, number)
 			}
-			sort.Ints(seasons)
-			items = append(items, models.DownloadItem{
-				Name:       entry.Name(),
-				Path:       fullPath,
-				IsDir:      true,
-				VideoCount: vc,
-				Size:       size,
-				Linked:     hasLinkedVideos(fullPath),
-				Seasons:    seasons,
-			})
-		} else if IsVideo(entry.Name()) {
+			sort.Ints(item.Seasons)
+		} else {
+			if !IsVideo(entry.Name()) {
+				continue
+			}
 			info, err := entry.Info()
 			if err != nil {
 				continue
 			}
-			items = append(items, models.DownloadItem{
-				Name:       entry.Name(),
-				Path:       fullPath,
-				IsDir:      false,
-				Seasons:    []int{},
-				VideoCount: 1,
-				Size:       info.Size(),
-				Linked:     isFileLinked(fullPath),
-			})
+			item.VideoCount = 1
+			item.Size = info.Size()
+			if hasHardlink(info) {
+				item.LinkedCount = 1
+			}
 		}
+		item.Linked = item.LinkedCount > 0
+		item.Parsed = parser.ParseReleaseName(item.Name)
+		items = append(items, item)
 	}
 
 	sort.Slice(items, func(i, j int) bool {
@@ -189,37 +181,27 @@ func ScanDownloads(downloadDir string) ([]models.DownloadItem, error) {
 	return items, nil
 }
 
-// isFileLinked checks if a file has hardlink count > 1.
-func isFileLinked(path string) bool {
-	var stat syscall.Stat_t
-	if err := syscall.Stat(path, &stat); err != nil {
-		return false
-	}
-	return stat.Nlink > 1
+func hasHardlink(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && stat.Nlink > 1
 }
 
-// hasLinkedVideos checks if any video file in the directory tree has a hardlink
-// count > 1.
-//
-// It must recurse: download folders commonly nest their episodes under
-// "Season NN" subdirectories, and a top-level-only scan reports such a folder as
-// never linked — so a fully linked show keeps being offered for linking.
-func hasLinkedVideos(dir string) bool {
-	linked := false
+// Collect size and link coverage in one traversal, including nested seasons.
+func downloadStats(dir string) (videos, linked int, size int64) {
 	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || linked {
+		if err != nil || info.IsDir() {
 			return nil
 		}
-		if info.IsDir() || !IsVideo(info.Name()) {
-			return nil
-		}
-		if isFileLinked(path) {
-			linked = true
-			return filepath.SkipAll
+		size += info.Size()
+		if IsVideo(info.Name()) {
+			videos++
+			if hasHardlink(info) {
+				linked++
+			}
 		}
 		return nil
 	})
-	return linked
+	return
 }
 
 // LibrarySize calculates total video file size across media + movies dirs.
@@ -347,18 +329,4 @@ func collectVideos(dir string) []string {
 	})
 	sort.Strings(files)
 	return files
-}
-
-func dirSize(dir string) int64 {
-	var total int64
-	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !info.IsDir() {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
 }

@@ -423,3 +423,9 @@
 .menacing-overlay {
   animation: menacing-scale 2.5s ease-in-out forwards;
 }
+
+@layer components {
+  .filter-select {
+    @apply h-9 min-w-0 rounded-md border border-input bg-card px-2 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring;
+  }
+}

@@ -4,14 +4,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"link-anime/internal/models"
 )
 
 // Result holds the parsed release name and optional season.
-type Result struct {
-	Name      string
-	Season    *int
-	IsEpisode bool
-}
+type Result = models.ParseResult
 
 var (
 	// Video file extensions — strip before any other processing

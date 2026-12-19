@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref, computed, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useApi } from '@/composables/useApi'
 import { usePersistedRef } from '@/composables/usePersistedRef'
-import { useWebSocket } from '@/composables/useWebSocket'
-import { useRouter } from 'vue-router'
-import { formatSize } from '@/lib/utils'
-import type { DownloadItem, TorrentStatus, NyaaResult, TorrentProgress } from '@/lib/types'
+import { storeToRefs } from 'pinia'
+import { useTransfers } from '@/stores/transfers'
+import LocalDownloads from '@/components/LocalDownloads.vue'
+import { useRoute, useRouter } from 'vue-router'
+import { formatSize, formatSpeed, formatEta } from '@/lib/utils'
+import type { TorrentStatus, NyaaResult } from '@/lib/types'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -47,12 +49,9 @@ import {
 
 import { toast } from 'vue-sonner'
 import {
-  FolderOpen,
-  FileVideo,
   Search,
   Download,
   RefreshCw,
-  Link,
   Loader2,
   HardDrive,
   Wifi,
@@ -61,30 +60,25 @@ import {
   MoreVertical,
   Trash2,
   X,
-  ArrowUpDown,
-  CheckCircle,
 } from 'lucide-vue-next'
 import EmptyState from '@/components/EmptyState.vue'
 
 const api = useApi()
 const router = useRouter()
-const { connected, connect, on } = useWebSocket()
+const route = useRoute()
+const transfers = useTransfers()
+const { live: wsActive, loading: loadingTorrents, torrents } = storeToRefs(transfers)
 const activeTab = usePersistedRef('downloads:tab', 'local')
-
-// Local downloads
-const downloads = ref<DownloadItem[]>([])
-const loadingDownloads = ref(false)
-
-// Torrents (live via WebSocket)
-const torrents = ref<TorrentStatus[]>([])
-const loadingTorrents = ref(false)
-const wsActive = ref(false)
+watch(() => route.query.tab, tab => {
+  if (tab === 'local' || tab === 'torrents' || tab === 'nyaa') activeTab.value = tab
+}, { immediate: true })
 
 // Nyaa search
 const nyaaQuery = ref('')
 const nyaaResults = ref<NyaaResult[]>([])
 const searchingNyaa = ref(false)
-const nyaaFilter = ref('')
+const nyaaFilter = ref('all')
+const searched = ref(false)
 
 // Magnet link input
 const magnetLink = ref('')
@@ -92,26 +86,14 @@ const addingMagnet = ref(false)
 
 // Search/filter across all tabs
 const searchQuery = ref('')
+watch(activeTab, () => {
+  searchQuery.value = ''
+  if (route.query.tab && route.query.tab !== activeTab.value) router.replace('/downloads')
+})
 
 // Sort and filter state
-const localSort = usePersistedRef('downloads:localSort', 'name-asc')
-const localTypeFilter = usePersistedRef('downloads:localType', 'all')
 const torrentSort = usePersistedRef('downloads:torrentSort', 'name')
 const torrentStatusFilter = usePersistedRef('downloads:torrentStatus', 'all')
-
-// Linked file detection (based on actual file paths, not name matching)
-type LinkedSource = { id: number; mediaType: string; showName: string; season?: number }
-const linkedSources = ref<Record<string, LinkedSource>>({})
-
-function getLinkedEntry(downloadName: string): LinkedSource | undefined {
-  return linkedSources.value[downloadName]
-}
-
-function linkedLabel(entry: LinkedSource): string {
-  if (entry.mediaType === 'movie') return entry.showName
-  const season = entry.season != null ? ` S${entry.season}` : ''
-  return `${entry.showName}${season}`
-}
 
 // Torrent delete state
 const deleteDialogOpen = ref(false)
@@ -131,32 +113,12 @@ function matchesFilter(candidate: string, query: string): boolean {
   return tokens.every(token => normCandidate.includes(token))
 }
 
-const filteredDownloads = computed(() => {
-  let items = downloads.value
-  if (searchQuery.value) {
-    items = items.filter(d => matchesFilter(d.name, searchQuery.value))
-  }
-  if (localTypeFilter.value === 'folders') items = items.filter(d => d.isDir)
-  else if (localTypeFilter.value === 'files') items = items.filter(d => !d.isDir)
-
-  const sorted = [...items]
-  switch (localSort.value) {
-    case 'name-asc': sorted.sort((a, b) => a.name.localeCompare(b.name)); break
-    case 'name-desc': sorted.sort((a, b) => b.name.localeCompare(a.name)); break
-    case 'size-desc': sorted.sort((a, b) => b.size - a.size); break
-    case 'size-asc': sorted.sort((a, b) => a.size - b.size); break
-    case 'videos-desc': sorted.sort((a, b) => b.videoCount - a.videoCount); break
-    case 'videos-asc': sorted.sort((a, b) => a.videoCount - b.videoCount); break
-  }
-  return sorted
-})
-
 function torrentMatchesStatus(state: string, filter: string): boolean {
   if (filter === 'all') return true
-  if (filter === 'downloading') return state === 'downloading' || state === 'stalledDL' || state === 'queuedDL' || state === 'checkingDL'
-  if (filter === 'seeding') return state === 'uploading' || state === 'stalledUP'
-  if (filter === 'paused') return state === 'pausedDL' || state === 'pausedUP'
-  if (filter === 'error') return state === 'error'
+  if (filter === 'downloading') return state === 'forcedDL' || state === 'metaDL' || state === 'downloading' || state === 'stalledDL' || state === 'queuedDL' || state === 'checkingDL'
+  if (filter === 'seeding') return state === 'forcedUP' || state === 'uploading' || state === 'stalledUP'
+  if (filter === 'paused') return /^(paused|stopped)/.test(state)
+  if (filter === 'error') return state === 'error' || state === 'missingFiles'
   return true
 }
 
@@ -183,77 +145,12 @@ const filteredNyaaResults = computed(() => {
   return nyaaResults.value.filter(r => matchesFilter(r.title, searchQuery.value))
 })
 
-onMounted(() => {
-  loadDownloads()
-
-  // Connect WebSocket for live torrent updates
-  connect()
-
-  // Listen for torrent progress broadcasts from the download monitor
-  on('torrent_progress', (data: unknown) => {
-    const progress = data as TorrentProgress
-    if (progress.torrents) {
-      torrents.value = progress.torrents
-      wsActive.value = true
-    }
-
-    // Show toast for newly completed downloads
-    if (progress.completed && progress.completed.length > 0) {
-      for (const t of progress.completed) {
-        toast.success('Download Complete', {
-          description: `${t.name} (${formatSize(t.size)})`,
-        })
-      }
-    }
-  })
-
-  // Also listen for individual download_complete events
-  on('download_complete', (_data: unknown) => {
-    // Refresh local files when a download completes
-    loadDownloads()
-  })
-
-})
-
-// When switching to torrents tab, do an initial API fetch if no WS data yet
-watch(activeTab, (val) => {
-  if (val === 'torrents' && torrents.value.length === 0 && !wsActive.value) {
-    loadTorrents()
-  }
-})
-
-async function loadDownloads() {
-  loadingDownloads.value = true
-  try {
-    const [dl, linked] = await Promise.all([
-      api.getDownloads(),
-      api.getLinkedSources(),
-    ])
-    downloads.value = dl
-    linkedSources.value = linked
-  } catch (e: unknown) {
-    toast.error(e instanceof Error ? e.message : 'Failed to load downloads')
-  } finally {
-    loadingDownloads.value = false
-  }
-}
-
-async function loadTorrents() {
-  loadingTorrents.value = true
-  try {
-    torrents.value = await api.getQbitTorrents()
-  } catch (e: unknown) {
-    toast.error(e instanceof Error ? e.message : 'Failed to load torrents')
-  } finally {
-    loadingTorrents.value = false
-  }
-}
-
 async function searchNyaa() {
   if (!nyaaQuery.value) return
   searchingNyaa.value = true
   try {
-    nyaaResults.value = await api.searchNyaa(nyaaQuery.value, nyaaFilter.value || undefined)
+    nyaaResults.value = await api.searchNyaa(nyaaQuery.value, nyaaFilter.value === 'all' ? undefined : nyaaFilter.value)
+    searched.value = true
   } catch (e: unknown) {
     toast.error(e instanceof Error ? e.message : 'Nyaa search failed')
   } finally {
@@ -278,6 +175,7 @@ async function addMagnet() {
     await api.addQbitTorrent(magnet)
     toast.success('Torrent added to qBittorrent')
     magnetLink.value = ''
+    transfers.refresh()
   } catch (e: unknown) {
     toast.error(e instanceof Error ? e.message : 'Failed to add torrent')
   } finally {
@@ -300,10 +198,7 @@ async function confirmDelete() {
     toast.success(deleteWithFiles.value ? 'Torrent and files removed' : 'Torrent removed')
     // Remove from local list immediately
     torrents.value = torrents.value.filter(t => t.hash !== deleteTarget.value!.hash)
-    // Refresh via API if WS not active
-    if (!wsActive.value) {
-      loadTorrents()
-    }
+    transfers.refresh()
   } catch (e: unknown) {
     toast.error(e instanceof Error ? e.message : 'Failed to delete torrent')
   } finally {
@@ -313,32 +208,14 @@ async function confirmDelete() {
   }
 }
 
-function goToLink(name: string) {
-  router.push({ path: '/link', query: { source: name } })
-}
-
-function formatSpeed(bytes: number): string {
-  if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB/s'
-  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KB/s'
-  return bytes + ' B/s'
-}
-
-function formatEta(seconds: number): string {
-  if (seconds <= 0 || seconds >= 8640000) return ''
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  const s = seconds % 60
-  if (h > 0) return `${h}h ${m}m`
-  if (m > 0) return `${m}m ${s}s`
-  return `${s}s`
-}
-
 function torrentStateLabel(state: string): string {
   const map: Record<string, string> = {
     downloading: 'Downloading',
     stalledDL: 'Stalled',
     uploading: 'Seeding',
     stalledUP: 'Seeding',
+    stoppedDL: 'Paused',
+    stoppedUP: 'Completed',
     pausedDL: 'Paused',
     pausedUP: 'Completed',
     queuedDL: 'Queued',
@@ -365,9 +242,9 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
     </div>
 
     <Tabs v-model="activeTab">
-      <div class="sticky-filter flex flex-col gap-3">
+      <div class="flex flex-col gap-3 pb-2">
         <div class="flex flex-col sm:flex-row sm:items-center gap-3">
-          <TabsList>
+          <TabsList class="max-w-full">
             <TabsTrigger value="local" class="gap-2">
               <HardDrive class="h-4 w-4" />
               <span class="hidden sm:inline">Local Files</span>
@@ -389,11 +266,11 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
           </TabsList>
 
           <!-- Global filter input -->
-          <div class="relative flex-1 max-w-sm">
+          <div class="relative min-w-0 flex-1 max-w-sm">
             <Search class="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
               v-model="searchQuery"
-              placeholder="Filter results..."
+              placeholder="Filter results..." aria-label="Filter results"
               class="pl-9 h-9"
             />
             <button
@@ -406,162 +283,57 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
           </div>
         </div>
 
-        <!-- Tab-specific sort/filter controls -->
-        <div v-if="activeTab === 'local'" class="flex items-center gap-2">
-          <div class="flex rounded-md border">
-            <Button
-              v-for="opt in [{ value: 'all', label: 'All' }, { value: 'folders', label: 'Folders' }, { value: 'files', label: 'Files' }]"
-              :key="opt.value"
-              :variant="localTypeFilter === opt.value ? 'default' : 'ghost'"
-              size="sm"
-              class="rounded-none first:rounded-l-md last:rounded-r-md h-8 px-3 text-xs"
-              @click="localTypeFilter = opt.value"
-            >
-              {{ opt.label }}
-            </Button>
-          </div>
-          <Select v-model="localSort">
-            <SelectTrigger class="w-40 h-8 text-xs">
-              <ArrowUpDown class="h-3 w-3 mr-1 text-muted-foreground" />
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="name-asc">Name A-Z</SelectItem>
-              <SelectItem value="name-desc">Name Z-A</SelectItem>
-              <SelectItem value="size-desc">Size (largest)</SelectItem>
-              <SelectItem value="size-asc">Size (smallest)</SelectItem>
-              <SelectItem value="videos-desc">Videos (most)</SelectItem>
-              <SelectItem value="videos-asc">Videos (fewest)</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div v-if="activeTab === 'torrents'" class="flex items-center gap-2">
-          <div class="flex rounded-md border">
-            <Button
-              v-for="opt in [
-                { value: 'all', label: 'All' },
-                { value: 'downloading', label: 'Downloading' },
-                { value: 'seeding', label: 'Seeding' },
-                { value: 'paused', label: 'Paused' },
-                { value: 'error', label: 'Error' },
-              ]"
-              :key="opt.value"
-              :variant="torrentStatusFilter === opt.value ? 'default' : 'ghost'"
-              size="sm"
-              class="rounded-none first:rounded-l-md last:rounded-r-md h-8 px-3 text-xs"
-              @click="torrentStatusFilter = opt.value"
-            >
-              {{ opt.label }}
-            </Button>
-          </div>
-          <Select v-model="torrentSort">
-            <SelectTrigger class="w-40 h-8 text-xs">
-              <ArrowUpDown class="h-3 w-3 mr-1 text-muted-foreground" />
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="name">Name</SelectItem>
-              <SelectItem value="progress">Progress</SelectItem>
-              <SelectItem value="size">Size</SelectItem>
-              <SelectItem value="speed">Speed</SelectItem>
-            </SelectContent>
-          </Select>
+        <div v-if="activeTab === 'torrents' && transfers.status === 'ready'" class="flex flex-wrap gap-2">
+          <select v-model="torrentStatusFilter" class="filter-select" aria-label="Torrent status">
+            <option value="all">All statuses</option>
+            <option value="downloading">Downloading</option>
+            <option value="seeding">Seeding</option>
+            <option value="paused">Paused</option>
+            <option value="error">Error</option>
+          </select>
+          <select v-model="torrentSort" class="filter-select" aria-label="Sort torrents">
+            <option value="name">Name</option>
+            <option value="progress">Progress</option>
+            <option value="size">Size</option>
+            <option value="speed">Speed</option>
+          </select>
         </div>
       </div>
 
-      <!-- Local downloads -->
       <TabsContent value="local">
-        <Card glass>
-          <CardHeader class="flex flex-row items-center justify-between">
-            <div>
-              <CardTitle>Downloaded Files</CardTitle>
-              <CardDescription>Files in the download directory ready to link</CardDescription>
-            </div>
-            <Button variant="outline" size="sm" @click="loadDownloads" class="gap-2">
-              <RefreshCw class="h-4 w-4" />
-              Refresh
-            </Button>
-          </CardHeader>
-          <CardContent>
-            <div v-if="loadingDownloads" class="flex items-center gap-2 text-muted-foreground py-8 justify-center">
-              <Loader2 class="h-4 w-4 animate-spin" />
-            </div>
-            <EmptyState
-              v-else-if="!downloads.length"
-              :icon="FolderOpen"
-              heading="Download directory is empty"
-              description="Files you download will appear here for linking"
-            />
-            <EmptyState
-              v-else-if="!filteredDownloads.length"
-              :icon="Search"
-              :heading="`No results for &quot;${searchQuery}&quot;`"
-              action-label="Clear filter"
-              action-variant="outline"
-              @action="searchQuery = ''"
-            />
-            <div v-else class="space-y-2">
-              <div
-                v-for="item in filteredDownloads"
-                :key="item.path"
-                class="flex items-center gap-3 rounded-lg border p-3"
-                :class="item.linked ? 'border-green-500/30 bg-green-500/5' : ''"
-              >
-                <FolderOpen v-if="item.isDir" class="h-5 w-5 shrink-0" :class="item.linked ? 'text-green-500' : 'text-muted-foreground'" />
-                <FileVideo v-else class="h-5 w-5 shrink-0" :class="item.linked ? 'text-green-500' : 'text-muted-foreground'" />
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2">
-                    <span class="truncate font-medium">{{ item.name }}</span>
-                    <Badge v-if="item.linked" variant="outline" class="shrink-0 gap-1 text-green-600 border-green-500/30 text-xs">
-                      <CheckCircle class="h-3 w-3" />
-                      Linked
-                    </Badge>
-                  </div>
-                  <div class="text-sm text-muted-foreground">
-                    {{ item.videoCount }} video{{ item.videoCount !== 1 ? 's' : '' }}
-                    &middot; {{ formatSize(item.size) }}
-                    <template v-if="getLinkedEntry(item.name)">
-                      &middot; <span class="text-green-600 dark:text-green-400">{{ linkedLabel(getLinkedEntry(item.name)!) }}</span>
-                    </template>
-                  </div>
-                </div>
-                <Button
-                  size="sm"
-                  :variant="item.linked ? 'ghost' : 'outline'"
-                  @click="goToLink(item.name)"
-                  class="gap-1 shrink-0"
-                >
-                  <Link class="h-3 w-3" />
-                  {{ item.linked ? 'Re-link' : 'Link' }}
-                </Button>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+        <LocalDownloads :query="searchQuery" :initial-filter="String(route.query.filter ?? '')" @clear="searchQuery = ''" />
       </TabsContent>
 
       <!-- Torrents (live updates via WebSocket) -->
       <TabsContent value="torrents">
-        <Card glass>
-          <CardHeader class="flex flex-row items-center justify-between">
+        <p v-if="transfers.status === 'checking'" role="status">Connecting to qBittorrent…</p>
+        <EmptyState v-else-if="transfers.status === 'unconfigured'" :icon="WifiOff" heading="Connect qBittorrent"
+          description="Add your server in Settings to monitor downloads and add torrents."
+          action-label="Open Settings" @action="router.push('/settings')" />
+        <div v-else-if="transfers.status === 'offline'" class="space-y-3 rounded-lg border p-5">
+          <p role="alert">Couldn’t load torrents. Check the server and credentials.</p>
+          <Button :disabled="loadingTorrents" @click="transfers.refresh">Retry</Button>
+          <Button variant="ghost" @click="router.push('/settings')">Open Settings</Button>
+        </div>
+        <Card v-else class="gap-4">
+          <CardHeader class="flex flex-row flex-wrap gap-2 items-center justify-between">
             <div>
               <CardTitle class="flex items-center gap-2">
                 Active Torrents
-                <Badge v-if="wsActive && connected" variant="outline" class="gap-1 text-xs font-normal">
+                <Badge v-if="wsActive" variant="outline" class="gap-1 text-xs font-normal">
                   <Wifi class="h-3 w-3 text-green-500" />
                   Live
                 </Badge>
                 <Badge v-else variant="outline" class="gap-1 text-xs font-normal text-muted-foreground">
                   <WifiOff class="h-3 w-3" />
-                  Offline
+                  Snapshot
                 </Badge>
               </CardTitle>
               <CardDescription>
                 {{ wsActive ? 'Auto-updating every 5 seconds' : 'Torrents from qBittorrent' }}
               </CardDescription>
             </div>
-            <Button variant="outline" size="sm" @click="loadTorrents" class="gap-2">
+            <Button variant="outline" size="sm" @click="transfers.refresh" class="gap-2">
               <RefreshCw class="h-4 w-4" />
               Refresh
             </Button>
@@ -579,8 +351,12 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
               <Loader2 class="h-4 w-4 animate-spin" />
             </div>
 
-            <!-- Desktop: Table layout -->
-            <div v-else class="hidden md:block">
+            <EmptyState v-else-if="!torrents.length" :icon="Download" heading="No active torrents"
+              description="Add a magnet link above or search Nyaa" action-label="Search Nyaa"
+              action-variant="outline" @action="activeTab = 'nyaa'" />
+            <EmptyState v-else-if="!filteredTorrents.length" :icon="Search" heading="No matching torrents"
+              action-label="Clear filters" @action="searchQuery = ''; torrentStatusFilter = 'all'" />
+            <div v-else class="hidden xl:block">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -595,7 +371,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                 </TableHeader>
                 <TableBody>
                   <TableRow v-for="t in filteredTorrents" :key="t.hash">
-                    <TableCell class="font-medium max-w-sm truncate">{{ t.name }}</TableCell>
+                    <TableCell class="font-medium max-w-sm truncate" :title="t.name">{{ t.name }}</TableCell>
                     <TableCell>
                       <Badge :variant="torrentStateVariant(t.state)">{{ torrentStateLabel(t.state) }}</Badge>
                     </TableCell>
@@ -617,7 +393,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                     <TableCell>
                       <DropdownMenu>
                         <DropdownMenuTrigger as-child>
-                          <Button variant="ghost" size="sm" class="h-8 w-8 p-0">
+                          <Button :aria-label="'Actions for ' + t.name" variant="ghost" size="sm" class="h-8 w-8 p-0">
                             <MoreVertical class="h-4 w-4" />
                           </Button>
                         </DropdownMenuTrigger>
@@ -635,35 +411,12 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                       </DropdownMenu>
                     </TableCell>
                   </TableRow>
-                  <TableRow v-if="!filteredTorrents.length && !loadingTorrents && !searchQuery">
-                    <TableCell colspan="7">
-                      <EmptyState
-                        :icon="Download"
-                        heading="No active torrents"
-                        description="Add a magnet link above or search Nyaa"
-                        action-label="Search Nyaa"
-                        action-variant="outline"
-                        @action="activeTab = 'nyaa'"
-                      />
-                    </TableCell>
-                  </TableRow>
-                  <TableRow v-if="!filteredTorrents.length && searchQuery && torrents.length">
-                    <TableCell colspan="7">
-                      <EmptyState
-                        :icon="Search"
-                        :heading="`No results for &quot;${searchQuery}&quot;`"
-                        action-label="Clear filter"
-                        action-variant="outline"
-                        @action="searchQuery = ''"
-                      />
-                    </TableCell>
-                  </TableRow>
                 </TableBody>
               </Table>
             </div>
 
             <!-- Mobile: Stacked card layout -->
-            <div class="md:hidden space-y-3">
+            <div class="xl:hidden space-y-3">
               <div
                 v-for="t in filteredTorrents"
                 :key="'m-' + t.hash"
@@ -673,7 +426,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                   <div class="font-medium text-sm leading-tight break-all min-w-0 flex-1">{{ t.name }}</div>
                   <DropdownMenu>
                     <DropdownMenuTrigger as-child>
-                      <Button variant="ghost" size="sm" class="h-7 w-7 p-0 shrink-0">
+                      <Button :aria-label="'Actions for ' + t.name" variant="ghost" size="sm" class="h-7 w-7 p-0 shrink-0">
                         <MoreVertical class="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
@@ -703,23 +456,6 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                   <span v-if="t.eta > 0 && t.eta < 8640000">ETA {{ formatEta(t.eta) }}</span>
                 </div>
               </div>
-              <EmptyState
-                v-if="!filteredTorrents.length && !loadingTorrents && !searchQuery"
-                :icon="Download"
-                heading="No active torrents"
-                description="Add a magnet link above or search Nyaa"
-                action-label="Search Nyaa"
-                action-variant="outline"
-                @action="activeTab = 'nyaa'"
-              />
-              <EmptyState
-                v-if="!filteredTorrents.length && searchQuery && torrents.length"
-                :icon="Search"
-                :heading="`No results for &quot;${searchQuery}&quot;`"
-                action-label="Clear filter"
-                action-variant="outline"
-                @action="searchQuery = ''"
-              />
             </div>
           </CardContent>
         </Card>
@@ -733,6 +469,9 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
             <CardDescription>Find anime torrents on Nyaa.si</CardDescription>
           </CardHeader>
           <CardContent class="space-y-4">
+            <p v-if="transfers.status === 'unconfigured'" class="text-sm text-muted-foreground">
+              <RouterLink class="text-primary underline" to="/settings">Connect qBittorrent</RouterLink> to add search results.
+            </p>
             <form @submit.prevent="searchNyaa" class="flex flex-col sm:flex-row gap-2">
               <Input v-model="nyaaQuery" placeholder="Search anime..." class="flex-1" />
               <Select v-model="nyaaFilter">
@@ -740,7 +479,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                   <SelectValue placeholder="All" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="">All</SelectItem>
+                  <SelectItem value="all">All</SelectItem>
                   <SelectItem value="trusted">Trusted</SelectItem>
                   <SelectItem value="noremakes">No Remakes</SelectItem>
                 </SelectContent>
@@ -771,7 +510,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                       <span class="text-green-600">{{ r.seeders }}</span>/<span class="text-red-500">{{ r.leechers }}</span>
                     </TableCell>
                     <TableCell>
-                      <Button size="sm" variant="outline" @click="addTorrent(r.magnet)" class="gap-1">
+                      <Button size="sm" variant="outline" :disabled="transfers.status === 'unconfigured'" @click="addTorrent(r.magnet)" class="gap-1">
                         <Download class="h-3 w-3" />
                         Add
                       </Button>
@@ -796,7 +535,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                       <span class="text-green-600">{{ r.seeders }}</span>/<span class="text-red-500">{{ r.leechers }}</span>
                     </span>
                   </div>
-                  <Button size="sm" variant="outline" @click="addTorrent(r.magnet)" class="gap-1">
+                  <Button size="sm" variant="outline" :disabled="transfers.status === 'unconfigured'" @click="addTorrent(r.magnet)" class="gap-1">
                     <Download class="h-3 w-3" />
                     Add
                   </Button>
@@ -805,13 +544,13 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
             </div>
 
             <EmptyState
-              v-if="!nyaaResults.length && !searchingNyaa && nyaaQuery"
+              v-if="!nyaaResults.length && !searchingNyaa && searched"
               :icon="Search"
               heading="No results found"
               description="Try different search terms or filters"
             />
             <EmptyState
-              v-if="!nyaaResults.length && !searchingNyaa && !nyaaQuery"
+              v-if="!nyaaResults.length && !searchingNyaa && !searched"
               :icon="Search"
               heading="Search for anime"
               description="Enter a search query above to find torrents on Nyaa"

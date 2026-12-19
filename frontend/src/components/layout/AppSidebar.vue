@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useTransfers } from '@/stores/transfers'
+import { formatSpeed, formatEta } from '@/lib/utils'
+import { Progress } from '@/components/ui/progress'
 import { useAuthStore } from '@/stores/auth'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -25,6 +28,7 @@ defineEmits<{
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const transfers = useTransfers()
 const isDark = ref(false)
 const logoClickCount = ref(0)
 const showMenacing = ref(false)
@@ -81,7 +85,7 @@ function isActive(path: string) {
 </script>
 
 <template>
-  <aside class="flex h-full w-56 flex-col bg-sidebar text-sidebar-foreground border-r border-sidebar-border">
+  <aside class="flex h-full w-56 flex-col overflow-y-auto bg-sidebar text-sidebar-foreground border-r border-sidebar-border">
     <!-- Logo -->
     <div
       class="flex items-center gap-2 p-4 cursor-pointer group transition-all duration-300"
@@ -140,6 +144,22 @@ function isActive(path: string) {
     </nav>
 
     <Separator class="bg-sidebar-border" />
+
+    <button
+      v-if="transfers.active.length"
+      class="mx-3 my-3 space-y-2 rounded-md p-2 text-left text-xs hover:bg-sidebar-accent"
+      @click="router.push('/downloads?tab=torrents')"
+    >
+      <span class="flex items-center justify-between font-medium">
+        <span>{{ transfers.active.length }} downloading</span>
+        <span>{{ transfers.percent }}%</span>
+      </span>
+      <Progress :model-value="transfers.percent" class="h-1" aria-label="Download progress" />
+      <span class="flex justify-between gap-1 text-sidebar-foreground/75">
+        <span>{{ formatSpeed(transfers.speed) }}</span>
+        <span v-if="formatEta(transfers.eta)">ETA {{ formatEta(transfers.eta) }}</span>
+      </span>
+    </button>
 
     <!-- Bottom actions -->
     <div class="space-y-1 p-2">

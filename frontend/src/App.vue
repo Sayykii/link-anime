@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { useTransfers } from '@/stores/transfers'
+import { useWebSocket } from '@/composables/useWebSocket'
 import { useAuthStore } from '@/stores/auth'
 import AppSidebar from '@/components/layout/AppSidebar.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
@@ -10,6 +12,16 @@ import { Button } from '@/components/ui/button'
 import { Menu } from 'lucide-vue-next'
 
 const auth = useAuthStore()
+const transfers = useTransfers()
+const socket = useWebSocket()
+watch(() => auth.authenticated, signedIn => {
+  if (signedIn) {
+    socket.connect()
+    transfers.refresh()
+  } else {
+    transfers.stop()
+  }
+}, { immediate: true })
 const router = useRouter()
 const route = useRoute()
 const commandOpen = ref(false)
@@ -81,7 +93,7 @@ watch(() => route.path, () => {
       <div class="sticky top-0 z-20 flex items-center gap-3 border-b bg-background/80 backdrop-blur-sm p-3 md:hidden">
         <Sheet v-model:open="mobileOpen">
           <SheetTrigger as-child>
-            <Button variant="ghost" size="icon" class="h-9 w-9">
+            <Button variant="ghost" aria-label="Open navigation" size="icon" class="h-9 w-9">
               <Menu class="h-5 w-5" />
             </Button>
           </SheetTrigger>
@@ -93,7 +105,7 @@ watch(() => route.path, () => {
         <span class="font-display text-lg tracking-wider uppercase">link-anime</span>
       </div>
 
-      <div class="p-6">
+      <div class="p-4 sm:p-6">
         <router-view v-slot="{ Component }">
           <Transition name="page" mode="out-in">
             <component :is="Component" :key="route.path" />

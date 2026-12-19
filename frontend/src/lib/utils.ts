@@ -32,3 +32,19 @@ export function dashboardPosterUrl(poster?: { UID: string } | null): string | nu
   if (!poster?.UID) return null
   return shokoImageUrl(poster.UID)
 }
+
+export function formatSpeed(bytes: number): string {
+  if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB/s'
+  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KB/s'
+  return bytes + ' B/s'
+}
+
+export function formatEta(seconds: number): string {
+  if (seconds <= 0 || seconds >= 8640000) return ''
+  const h = Math.floor(seconds / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  const s = seconds % 60
+  if (h > 0) return `${h}h ${m}m`
+  if (m > 0) return `${m}m ${s}s`
+  return `${s}s`
+}

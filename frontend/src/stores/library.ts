@@ -9,6 +9,7 @@ export const useLibraryStore = defineStore('library', () => {
   const shows = ref<Show[]>([])
   const movies = ref<Movie[]>([])
   const downloads = ref<DownloadItem[]>([])
+  const pendingSources = ref<string[]>([])
   const stats = ref<LibraryStats | null>(null)
   const loading = ref(false)
 
@@ -52,6 +53,7 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   return {
+    pendingSources,
     shows,
     movies,
     downloads,

@@ -30,10 +30,5 @@ func (s *Server) handleParseRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := parser.ParseReleaseName(name)
-	jsonOK(w, map[string]interface{}{
-		"name":      result.Name,
-		"season":    result.Season,
-		"isEpisode": result.IsEpisode,
-	})
+	jsonOK(w, parser.ParseReleaseName(name))
 }

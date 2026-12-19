@@ -93,6 +93,7 @@ func (m *DownloadMonitor) poll() {
 	torrents, err := client.ListTorrents(cat)
 	if err != nil {
 		log.Printf("[monitor] failed to poll qBit: %v", err)
+		m.hub.Broadcast(models.WSMessage{Type: "torrent_error"})
 		return
 	}
 

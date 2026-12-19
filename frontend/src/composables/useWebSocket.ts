@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, getCurrentScope, onScopeDispose } from 'vue'
 import type { WSMessage } from '@/lib/types'
 
 // Singleton state - shared across all uses of useWebSocket()
@@ -68,6 +68,7 @@ function disconnect() {
     reconnectTimer = null
   }
   if (ws) {
+    ws.onclose = null
     ws.close()
     ws = null
   }
@@ -80,10 +81,9 @@ function on(type: string, callback: (data: unknown) => void) {
   }
   listeners.get(type)!.add(callback)
 
-  // Return cleanup function
-  return () => {
-    listeners.get(type)?.delete(callback)
-  }
+  const off = () => { listeners.get(type)?.delete(callback) }
+  if (getCurrentScope()) onScopeDispose(off)
+  return off
 }
 
 // Composable returns the shared singleton state and functions

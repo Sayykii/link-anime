@@ -37,7 +37,7 @@ func TestHasLinkedVideosRecursesIntoSubdirectories(t *testing.T) {
 	writeFile(t, src)
 	hardlink(t, src, filepath.Join(root, "library", "Season 1", "ep01.mkv"))
 
-	if !hasLinkedVideos(downloads) {
+	if _, linked, _ := downloadStats(downloads); linked == 0 {
 		t.Fatal("expected a hardlinked video nested in a season subdirectory to be detected")
 	}
 }
@@ -48,7 +48,7 @@ func TestHasLinkedVideosFalseWhenNothingLinked(t *testing.T) {
 	writeFile(t, filepath.Join(root, "Season 01", "ep02.mkv"))
 	writeFile(t, filepath.Join(root, "Season 02", "ep01.mkv"))
 
-	if hasLinkedVideos(root) {
+	if _, linked, _ := downloadStats(root); linked != 0 {
 		t.Fatal("expected unlinked nested videos not to be reported as linked")
 	}
 }
@@ -61,7 +61,7 @@ func TestHasLinkedVideosDetectsFlatHardlink(t *testing.T) {
 	writeFile(t, src)
 	hardlink(t, src, filepath.Join(root, "library", "ep01.mkv"))
 
-	if !hasLinkedVideos(downloads) {
+	if _, linked, _ := downloadStats(downloads); linked == 0 {
 		t.Fatal("expected a flat hardlinked video to be detected")
 	}
 }
@@ -74,7 +74,7 @@ func TestHasLinkedVideosIgnoresNonVideoHardlinks(t *testing.T) {
 	writeFile(t, src)
 	hardlink(t, src, filepath.Join(root, "library", "notes.txt"))
 
-	if hasLinkedVideos(downloads) {
+	if _, linked, _ := downloadStats(downloads); linked != 0 {
 		t.Fatal("expected a hardlinked non-video file to be ignored")
 	}
 }
@@ -90,7 +90,7 @@ func TestHasLinkedVideosTrueWhenOnlySomeFilesLinked(t *testing.T) {
 	hardlink(t, linked, filepath.Join(root, "library", "ep01.mkv"))
 	writeFile(t, filepath.Join(downloads, "Other", "NCED1.mkv"))
 
-	if !hasLinkedVideos(downloads) {
+	if _, linked, _ := downloadStats(downloads); linked == 0 {
 		t.Fatal("expected partially linked tree to be reported as linked")
 	}
 }
@@ -111,5 +111,18 @@ func TestEmptyLibraryLists(t *testing.T) {
 	shows, err := ScanLibrary(root)
 	if err != nil || len(shows) != 1 || shows[0].Seasons == nil {
 		t.Fatalf("shows = %#v, %v", shows, err)
+	}
+}
+
+func TestDownloadCoverage(t *testing.T) {
+	root := t.TempDir()
+	downloads := filepath.Join(root, "downloads")
+	src := filepath.Join(downloads, "Show", "Season 01", "01.mkv")
+	writeFile(t, src)
+	writeFile(t, filepath.Join(downloads, "Show", "Season 01", "02.mkv"))
+	hardlink(t, src, filepath.Join(root, "media", "01.mkv"))
+	items, err := ScanDownloads(downloads)
+	if err != nil || len(items) != 1 || items[0].LinkedCount != 1 || items[0].VideoCount != 2 || !items[0].Linked {
+		t.Fatalf("partial link: %+v %v", items, err)
 	}
 }

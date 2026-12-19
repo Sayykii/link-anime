@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { useTransfers } from '@/stores/transfers'
 import { useApi } from '@/composables/useApi'
 import type { Settings } from '@/lib/types'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -11,6 +12,7 @@ import { toast } from 'vue-sonner'
 import { Save, TestTube, KeyRound, Loader2, Copy, RefreshCw, Trash2, Puzzle } from 'lucide-vue-next'
 
 const api = useApi()
+const transfers = useTransfers()
 const settings = ref<Settings>({
   qbitUrl: '',
   qbitUser: '',
@@ -54,6 +56,7 @@ async function saveSettings() {
   saving.value = true
   try {
     await api.updateSettings(settings.value)
+    transfers.refresh()
     toast.success('Settings saved')
   } catch (e: unknown) {
     toast.error(e instanceof Error ? e.message : 'Failed to save settings')

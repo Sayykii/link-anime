@@ -6,6 +6,7 @@ import { useLibraryStore } from '@/stores/library'
 import { useRoute, useRouter } from 'vue-router'
 import type { DownloadItem, LinkResult, LinkProgress } from '@/lib/types'
 import type { BatchRow } from '@/lib/batch'
+import { needsLink } from '@/lib/downloads'
 import { inferType } from '@/lib/batch'
 import { Badge } from '@/components/ui/badge'
 import { toast } from 'vue-sonner'
@@ -58,7 +59,7 @@ const folderMap = ref<Record<string, { shokoId: number; name: string; posterUrl?
 const filteredSources = computed(() => {
   let items = downloads.value
   if (!showLinked.value) {
-    items = items.filter(d => !d.linked)
+    items = items.filter(needsLink)
   }
   if (!sourceFilter.value) return items
   const q = sourceFilter.value.toLowerCase().replace(/[.\-_ ]+/g, ' ')
@@ -126,17 +127,24 @@ onMounted(async () => {
   // Poster matching may scan the entire Shoko library. Never block a direct link.
   api.shokoFolderMap().then(map => { folderMap.value = map }).catch(() => {})
 
-  const sourceParam = route.query.source as string | undefined
-  if (sourceParam && downloads.value.length) {
-    const match = downloads.value.find(d => d.name === sourceParam)
-    if (match) {
-      await selectSource(match)
-      router.replace('/link')
+  const requested = route.query.source
+    ? [String(route.query.source)]
+    : library.pendingSources
+  library.pendingSources = []
+  if (requested.length) {
+    const names = new Set(requested)
+    const matches = downloads.value.filter(d => names.has(d.name))
+    if (matches.length !== names.size) {
+      toast.warning('Some downloads are no longer available. Review your selection.')
     }
+    selectedSources.value = new Set(matches.map(item => item.path))
+    if (matches.length === names.size) buildBatch(matches)
+    router.replace('/link')
   }
 })
 
 on('link:progress', (data) => {
+  if (step.value !== 4) return
   const p = data as LinkProgress
   linkProgress.value.push(p)
   const bucket = progressByItem.value[activeIndex.value]
@@ -171,41 +179,25 @@ function toggleSource(item: DownloadItem) {
 }
 
 /** Build the batch draft from the selected sources, prefilling from release names. */
-async function buildBatch(items: DownloadItem[]) {
+function buildBatch(items: DownloadItem[]) {
   if (!items.length) return
-  loading.value = true
-  try {
-    const rows = await Promise.all(items.map(async (source): Promise<BatchRow> => {
-      let name = source.name
-      let detectedSeason: number | null = null
-      let isEpisode = false
-      try {
-        const parsed = await api.parseRelease(source.name)
-        if (parsed.name.trim()) name = parsed.name
-        detectedSeason = parsed.season
-        isEpisode = parsed.isEpisode
-      } catch {
-        // Leave the raw source name; the Destinations step flags it for review.
-      }
-      const detectedType = inferType(source, detectedSeason, isEpisode)
-      return {
-        source,
-        type: detectedType,
-        detectedType,
-        name,
-        season: detectedSeason ?? 1,
-        detectedName: name,
-        detectedSeason,
-        multiSeasons: source.seasons ?? [],
-      }
-    }))
-    batch.value = rows
-    previews.value = []
-    results.value = []
-    step.value = 2
-  } finally {
-    loading.value = false
-  }
+  batch.value = items.map((source): BatchRow => {
+    const { name, season, isEpisode } = source.parsed
+    const detectedType = inferType(source, season, isEpisode)
+    return {
+      source,
+      type: detectedType,
+      detectedType,
+      name: name || source.name,
+      season: season ?? 1,
+      detectedName: name || source.name,
+      detectedSeason: season,
+      multiSeasons: source.seasons,
+    }
+  })
+  previews.value = []
+  results.value = []
+  step.value = 2
 }
 
 function startLinking() {
@@ -213,9 +205,9 @@ function startLinking() {
   buildBatch(queue)
 }
 
-async function selectSource(item: DownloadItem) {
+function selectSource(item: DownloadItem) {
   selectedSources.value = new Set([item.path])
-  await buildBatch([item])
+  buildBatch([item])
 }
 
 function onRowsUpdate(rows: BatchRow[]) {
@@ -345,7 +337,10 @@ function reset() {
     </div>
 
     <!-- Step indicator -->
-    <div class="flex items-center gap-1 text-sm overflow-x-auto sm:gap-2">
+    <p class="text-sm text-muted-foreground sm:hidden" aria-live="polite">
+      Step {{ step }} of {{ steps.length }} · {{ steps[step - 1]?.label }}
+    </p>
+    <div class="hidden items-center text-sm sm:flex sm:gap-2">
       <template v-for="(s, i) in steps" :key="s.num">
         <button
           type="button"
