@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -83,5 +85,67 @@ func TestDashboardReportsFailedSections(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Stats == nil || got.Stats.SeriesCount != 42 || len(got.Unavailable) != 3 {
 		t.Fatalf("dashboard: %s", w.Body.String())
+	}
+}
+
+func TestLibraryFolderMatches(t *testing.T) {
+	if err := database.Init(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/Series":
+			fmt.Fprint(w, `{"Total":2,"List":[{"IDs":{"ID":1},"Name":"First"},{"IDs":{"ID":2},"Name":"Second"}]}`)
+		case "/api/v3/File":
+			fmt.Fprint(w, `{"Total":0,"List":[]}`)
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer upstream.Close()
+
+	s := &Server{Config: &config.Config{MediaDir: t.TempDir(), MoviesDir: t.TempDir()}}
+	s.Shoko.Store(shoko.New(upstream.URL, "test"))
+	read := func() map[string]shoko.FolderMapping {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.handleShokoFolderMap(w, httptest.NewRequest(http.MethodGet, "/?byPath=true", nil))
+		var response struct {
+			Matches          map[string]shoko.FolderMapping
+			FileLookupFailed bool
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.Matches == nil || response.FileLookupFailed {
+			t.Fatalf("unexpected folder response: %s", w.Body)
+		}
+		return response.Matches
+	}
+	if len(read()) != 0 {
+		t.Fatal("expected empty folder map")
+	}
+	show, movie := filepath.Join(s.Config.MediaDir, "First"), filepath.Join(s.Config.MoviesDir, "First")
+	for _, path := range []string{show, movie} {
+		if err := os.Mkdir(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		path, id         string
+		status, expected int
+		source           string
+	}{
+		{s.Config.MediaDir, "2", 400, 1, "title"},
+		{show, "999", 400, 1, "title"},
+		{show, "2", 200, 2, "manual"},
+		{show, "0", 200, 0, "manual"},
+		{show, "null", 200, 1, "title"},
+	} {
+		w := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"path":%q,"shokoId":%s}`, tc.path, tc.id)
+		s.handleSaveFolderMatch(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body)))
+		got := read()
+		if w.Code != tc.status || got[show].ShokoID != tc.expected || got[show].Source != tc.source || got[movie].ShokoID != 1 {
+			t.Errorf("%s: status %d, matches %+v", body, w.Code, got)
+		}
 	}
 }

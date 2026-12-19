@@ -3,9 +3,9 @@ package shoko
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // SeriesFolderMap maps library folder names to Shoko series IDs.
@@ -30,168 +30,125 @@ type shokoSeriesXRef struct {
 	} `json:"SeriesID"`
 }
 
-// BuildFolderMap builds a mapping from library folder names to Shoko series IDs.
-// It fetches files from Shoko and extracts the top-level folder from each file's path.
-func (c *Client) BuildFolderMap() (SeriesFolderMap, error) {
-	if !c.IsConfigured() {
-		return nil, fmt.Errorf("shoko not configured")
+// A folder can contain several Shoko series. Zero marks an ambiguous match
+// and prevents falling back to an unrelated title in that case.
+func addMatch(index map[string]int, key string, id int) {
+	if prior, ok := index[key]; ok && prior != id {
+		index[key] = 0
+		return
 	}
+	index[key] = id
+}
 
+func (c *Client) BuildFolderMap(refresh bool) (SeriesFolderMap, error) {
+	c.foldersMu.Lock()
+	defer c.foldersMu.Unlock()
+	if !refresh && time.Now().Before(c.foldersUntil) {
+		return c.folders, nil
+	}
 	result := make(SeriesFolderMap)
-
-	// Fetch files page by page
-	page := 1
-	pageSize := 200
-	for {
+	read := 0
+	const pageSize = 500
+	for page := 1; ; page++ {
 		path := fmt.Sprintf("/api/v3/File?pageSize=%d&page=%d&include=XRefs", pageSize, page)
 		resp, err := c.doRequest("GET", path, nil)
 		if err != nil {
-			return nil, fmt.Errorf("shoko get files: %w", err)
+			return nil, err
 		}
-
-		if resp.StatusCode >= 400 {
-			body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 {
 			resp.Body.Close()
-			return nil, fmt.Errorf("shoko get files failed (status %d): %s", resp.StatusCode, string(body))
+			return nil, fmt.Errorf("Shoko file list returned status %d", resp.StatusCode)
 		}
-
-		var fileResult listResult[shokoFile]
-		err = json.NewDecoder(resp.Body).Decode(&fileResult)
+		var files listResult[shokoFile]
+		err = json.NewDecoder(resp.Body).Decode(&files)
 		resp.Body.Close()
 		if err != nil {
-			return nil, fmt.Errorf("shoko decode files: %w", err)
+			return nil, fmt.Errorf("decode Shoko files: %w", err)
 		}
-
-		for _, f := range fileResult.List {
-			if len(f.Locations) == 0 || len(f.SeriesIDs) == 0 {
-				continue
-			}
-
-			// Extract top-level folder from relative path
-			relPath := f.Locations[0].RelativePath
-			// Normalize separators
-			relPath = strings.ReplaceAll(relPath, "\\", "/")
-			parts := strings.SplitN(relPath, "/", 2)
-			if len(parts) < 1 || parts[0] == "" {
-				continue
-			}
-
-			folderName := parts[0]
-			seriesID := f.SeriesIDs[0].SeriesID.ID
-			if seriesID == nil || *seriesID == 0 {
-				continue
-			}
-
-			// Only set if not already mapped (first file wins)
-			if _, exists := result[folderName]; !exists {
-				result[folderName] = *seriesID
+		for _, file := range files.List {
+			for _, location := range file.Locations {
+				relative := strings.TrimLeft(strings.ReplaceAll(location.RelativePath, "\\", "/"), "/")
+				folder, _, ok := strings.Cut(relative, "/")
+				if !ok || folder == "" {
+					continue
+				}
+				for _, xref := range file.SeriesIDs {
+					if id := xref.SeriesID.ID; id != nil && *id > 0 {
+						addMatch(result, folder, *id)
+					}
+				}
 			}
 		}
-
-		// Check if we've fetched all pages
-		if len(fileResult.List) < pageSize {
+		read += len(files.List)
+		if read >= files.Total {
 			break
 		}
-		page++
+		if len(files.List) == 0 {
+			return nil, fmt.Errorf("incomplete Shoko file list")
+		}
 	}
-
+	c.folders = result
+	c.foldersUntil = time.Now().Add(2 * time.Minute)
 	return result, nil
 }
 
-// SearchSeriesForFolder tries to find a Shoko series matching a folder name via search.
-// Falls back to fuzzy search when file-based matching isn't available.
-func (c *Client) SearchSeriesForFolder(folderName string) (*ShokoSeries, error) {
-	// Clean up the folder name for search (remove years, brackets, etc.)
-	query := folderName
-	query = strings.TrimSpace(query)
-
-	results, err := c.SearchSeries(query)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(results) == 0 {
-		return nil, nil
-	}
-
-	// Check for exact name match first
-	lower := strings.ToLower(folderName)
-	for i, s := range results {
-		if strings.ToLower(s.Name) == lower {
-			return &results[i], nil
-		}
-		if s.AniDB != nil && strings.ToLower(s.AniDB.Title) == lower {
-			return &results[i], nil
-		}
-	}
-
-	// Return the top search result
-	return &results[0], nil
+// SeriesSummary is the browse index. Keep full descriptions, image collections
+// and other detail-only data out of both the cache and the library response.
+type SeriesSummary struct {
+	ID        int     `json:"id"`
+	Name      string  `json:"name"`
+	Title     string  `json:"title,omitempty"`
+	Type      string  `json:"type,omitempty"`
+	AirDate   *string `json:"airDate,omitempty"`
+	EndDate   *string `json:"endDate,omitempty"`
+	PosterURL string  `json:"posterUrl,omitempty"`
+	Local     int     `json:"local"`
+	Total     int     `json:"total"`
+	Missing   int     `json:"missing"`
+	Watched   int     `json:"watched"`
+	Rating    float64 `json:"rating,omitempty"`
 }
 
-// GetFolderSeriesMap builds a complete mapping using file paths first,
-// then fills gaps with search-based matching.
-func (c *Client) GetFolderSeriesMap(folderNames []string) (map[string]*ShokoSeries, error) {
-	if !c.IsConfigured() {
-		return nil, fmt.Errorf("shoko not configured")
+func summarize(series *ShokoSeries) SeriesSummary {
+	s := SeriesSummary{ID: series.IDs.ID, Name: series.Name, Local: series.Sizes.Local.Episodes,
+		Total: series.Sizes.Total.Episodes, Missing: series.Sizes.Missing.Episodes, Watched: series.Sizes.Watched.Episodes}
+	if uid := GetPreferredPoster(series); uid != "" {
+		s.PosterURL = "/api/shoko/image/" + uid
 	}
-
-	// Step 1: Build file-path-based mapping
-	folderToID, _ := c.BuildFolderMap() // don't fail if this errors
-	if folderToID == nil {
-		folderToID = make(SeriesFolderMap)
-	}
-
-	// Step 2: Fetch all series we need by ID
-	seriesCache := make(map[int]*ShokoSeries)
-	result := make(map[string]*ShokoSeries)
-
-	// First pass: resolve folders that have a file-path match
-	neededIDs := make(map[int]bool)
-	for _, name := range folderNames {
-		if id, ok := folderToID[name]; ok {
-			neededIDs[id] = true
+	if a := series.AniDB; a != nil {
+		s.Title, s.Type, s.AirDate, s.EndDate = a.Title, a.Type, a.AirDate, a.EndDate
+		if a.Rating != nil && a.Rating.MaxValue > 0 {
+			s.Rating = a.Rating.Value * 10 / a.Rating.MaxValue
 		}
 	}
+	return s
+}
 
-	// Batch fetch all needed series
-	if len(neededIDs) > 0 {
-		// Load all series (we likely already have most of them)
-		allSeries, _, err := c.GetSeries(1, 100)
-		if err == nil {
-			for i := range allSeries {
-				seriesCache[allSeries[i].IDs.ID] = &allSeries[i]
-			}
+// Catalog follows every page. Never cache a partial response as the entire library.
+func (c *Client) Catalog(refresh bool) ([]SeriesSummary, error) {
+	c.catalogMu.Lock()
+	defer c.catalogMu.Unlock()
+	if !refresh && time.Now().Before(c.catalogUntil) {
+		return c.catalog, nil
+	}
+	result := []SeriesSummary{}
+	for page := 1; ; page++ {
+		list, total, err := c.GetSeries(page, 100)
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			result = append(result, summarize(&list[i]))
+		}
+		if len(result) >= total {
+			break
+		}
+		if len(list) == 0 {
+			return nil, fmt.Errorf("incomplete Shoko series list")
 		}
 	}
-
-	// Map folders to series
-	for _, name := range folderNames {
-		if id, ok := folderToID[name]; ok {
-			if s, ok := seriesCache[id]; ok {
-				result[name] = s
-				continue
-			}
-			// If not in cache, fetch individually
-			s, err := c.GetSeriesDetails(id)
-			if err == nil && s != nil {
-				result[name] = s
-			}
-		}
-	}
-
-	// Step 3: For unmatched folders, try search
-	for _, name := range folderNames {
-		if _, ok := result[name]; ok {
-			continue // already matched
-		}
-		s, err := c.SearchSeriesForFolder(name)
-		if err == nil && s != nil {
-			result[name] = s
-		}
-	}
-
-	// Store the preferred poster URL in the folder name to series path
+	c.catalog = result
+	c.catalogUntil = time.Now().Add(2 * time.Minute)
 	return result, nil
 }
 
@@ -209,42 +166,44 @@ func GetPreferredPoster(s *ShokoSeries) string {
 	return s.Images.Posters[0].UID
 }
 
-// FolderMapping is the JSON response for a single folder's match.
 type FolderMapping struct {
 	ShokoID   int    `json:"shokoId"`
-	Name      string `json:"name"`                // Shoko's name for the series
-	PosterURL string `json:"posterUrl,omitempty"` // proxied poster URL
+	Name      string `json:"name"`
+	PosterURL string `json:"posterUrl,omitempty"`
+	Source    string `json:"source"`
 }
 
-// BuildFolderMappingResponse creates the API response from a folder→series map.
-func BuildFolderMappingResponse(m map[string]*ShokoSeries) map[string]*FolderMapping {
-	result := make(map[string]*FolderMapping)
-	for folder, series := range m {
-		if series == nil {
-			continue
+// MatchFolders uses a saved choice, file evidence or a unique exact title.
+// Always key the result by actual local paths, even for equally named movies and shows.
+func MatchFolders(paths []string, catalog []SeriesSummary, files SeriesFolderMap, overrides map[string]int) map[string]FolderMapping {
+	ids := make(map[int]SeriesSummary)
+	titles := make(map[string]int)
+	for _, series := range catalog {
+		ids[series.ID] = series
+		for _, title := range []string{series.Name, series.Title} {
+			if title != "" {
+				addMatch(titles, strings.ToLower(title), series.ID)
+			}
 		}
-
-		fm := &FolderMapping{
-			ShokoID: series.IDs.ID,
-			Name:    series.Name,
+	}
+	result := make(map[string]FolderMapping)
+	for _, path := range paths {
+		name := filepath.Base(path)
+		source := "manual"
+		id, ok := overrides[path]
+		if !ok {
+			source = "files"
+			id, ok = files[name]
+			if !ok {
+				source = "title"
+				id = titles[strings.ToLower(name)]
+			}
 		}
-
-		uid := GetPreferredPoster(series)
-		if uid != "" {
-			fm.PosterURL = fmt.Sprintf("/api/shoko/image/%s", uid)
+		if series, found := ids[id]; found && id > 0 {
+			result[path] = FolderMapping{ShokoID: id, Name: series.Name, PosterURL: series.PosterURL, Source: source}
+		} else if source == "manual" {
+			result[path] = FolderMapping{Source: source}
 		}
-
-		result[folder] = fm
 	}
 	return result
-}
-
-// matchFolder tries to find a folder name in the relative path.
-func extractTopFolder(relativePath string) string {
-	relativePath = filepath.ToSlash(relativePath)
-	parts := strings.SplitN(relativePath, "/", 2)
-	if len(parts) == 0 {
-		return ""
-	}
-	return parts[0]
 }

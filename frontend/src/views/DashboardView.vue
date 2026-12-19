@@ -20,12 +20,15 @@ const library = useLibraryStore()
 const transfers = useTransfers()
 const { on } = useWebSocket()
 
+// Failures are rendered per panel instead of being reported as uncaught exceptions.
+const panel = { onError: () => {} }
+
 // Load each panel independently. Optional integrations can take much longer than local scans.
-const { state: downloads, error: downloadError, execute: readDownloads } = useAsyncState(api.getDownloads, null)
-const { state: history, error: historyError, execute: readHistory } = useAsyncState(() => api.getHistory(5), null)
-const { state: local, error: localError, execute: readStats } = useAsyncState(api.getStats, null)
-const { state: dashboard, error: shokoError, execute: readShoko } = useAsyncState(api.shokoDashboard, null)
-const { state: rules, error: rssError, execute: readRules } = useAsyncState(api.listRSSRules, null)
+const { state: downloads, error: downloadError, execute: readDownloads } = useAsyncState(api.getDownloads, null, panel)
+const { state: history, error: historyError, execute: readHistory } = useAsyncState(() => api.getHistory(5), null, panel)
+const { state: local, error: localError, execute: readStats } = useAsyncState(api.getStats, null, panel)
+const { state: dashboard, error: shokoError, execute: readShoko } = useAsyncState(api.shokoDashboard, null, panel)
+const { state: rules, error: rssError, execute: readRules } = useAsyncState(api.listRSSRules, null, panel)
 
 function refresh() {
   readDownloads()

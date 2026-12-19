@@ -3,10 +3,13 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 
+	"link-anime/internal/database"
 	"link-anime/internal/models"
-	"link-anime/internal/scanner"
 	"link-anime/internal/shoko"
 
 	"github.com/go-chi/chi/v5"
@@ -168,39 +171,104 @@ func (s *Server) handleShokoDashboard(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, data)
 }
 
+func (s *Server) handleShokoCatalog(w http.ResponseWriter, r *http.Request) {
+	client := s.Shoko.Load()
+	if client == nil {
+		jsonError(w, "Shoko not configured", 400)
+		return
+	}
+	catalog, err := client.Catalog(r.URL.Query().Get("refresh") == "true")
+	if err != nil {
+		jsonError(w, err.Error(), 502)
+		return
+	}
+	jsonOK(w, catalog)
+}
+
+func (s *Server) libraryFolders() []string {
+	var paths []string
+	for _, root := range []string{s.getMediaDir(), s.getMoviesDir()} {
+		entries, _ := os.ReadDir(root)
+		for _, entry := range entries {
+			if entry.IsDir() {
+				paths = append(paths, filepath.Join(root, entry.Name()))
+			}
+		}
+	}
+	return paths
+}
+
 func (s *Server) handleShokoFolderMap(w http.ResponseWriter, r *http.Request) {
 	client := s.Shoko.Load()
-	if client == nil || !client.IsConfigured() {
-		jsonError(w, "Shoko not configured", http.StatusBadRequest)
+	if client == nil {
+		jsonError(w, "Shoko not configured", 400)
 		return
 	}
-
-	// Collect folder names from both series and movies dirs
-	var folderNames []string
-
-	mediaDir := s.getMediaDir()
-	shows, err := scanner.ScanLibrary(mediaDir)
-	if err == nil {
-		for _, show := range shows {
-			folderNames = append(folderNames, show.Name)
+	paths := s.libraryFolders()
+	if len(paths) == 0 {
+		if r.URL.Query().Get("byPath") == "true" {
+			jsonOK(w, map[string]any{"matches": map[string]shoko.FolderMapping{}, "fileLookupFailed": false})
+			return
 		}
+		jsonOK(w, map[string]shoko.FolderMapping{})
+		return
 	}
-
-	moviesDir := s.getMoviesDir()
-	movies, err := scanner.ScanMovies(moviesDir)
-	if err == nil {
-		for _, movie := range movies {
-			folderNames = append(folderNames, movie.Name)
-		}
-	}
-
-	seriesMap, err := client.GetFolderSeriesMap(folderNames)
+	catalog, err := client.Catalog(false)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		jsonError(w, err.Error(), 502)
 		return
 	}
+	overrides, err := database.FolderMatches(client.ServerURL())
+	if err != nil {
+		jsonError(w, err.Error(), 500)
+		return
+	}
+	files, err := client.BuildFolderMap(r.URL.Query().Get("refresh") == "true")
+	matches := shoko.MatchFolders(paths, catalog, files, overrides)
+	if r.URL.Query().Get("byPath") == "true" {
+		jsonOK(w, map[string]any{"matches": matches, "fileLookupFailed": err != nil})
+		return
+	}
+	// Preserve the name-keyed response for existing clients.
+	byName := map[string]shoko.FolderMapping{}
+	for _, path := range paths {
+		if m, ok := matches[path]; ok && m.ShokoID > 0 {
+			byName[filepath.Base(path)] = m
+		}
+	}
+	jsonOK(w, byName)
+}
 
-	jsonOK(w, shoko.BuildFolderMappingResponse(seriesMap))
+func (s *Server) handleSaveFolderMatch(w http.ResponseWriter, r *http.Request) {
+	client := s.Shoko.Load()
+	if client == nil {
+		jsonError(w, "Shoko not configured", 400)
+		return
+	}
+	var input struct {
+		Path    string
+		ShokoID *int
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || !slices.Contains(s.libraryFolders(), input.Path) {
+		jsonError(w, "Choose an existing library folder", 400)
+		return
+	}
+	if input.ShokoID != nil && *input.ShokoID != 0 {
+		catalog, err := client.Catalog(false)
+		if err != nil {
+			jsonError(w, err.Error(), 502)
+			return
+		}
+		if !slices.ContainsFunc(catalog, func(series shoko.SeriesSummary) bool { return series.ID == *input.ShokoID }) {
+			jsonError(w, "Series not found in Shoko", 400)
+			return
+		}
+	}
+	if err := database.SaveFolderMatch(client.ServerURL(), input.Path, input.ShokoID); err != nil {
+		jsonError(w, err.Error(), 500)
+		return
+	}
+	jsonOK(w, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleShokoImage(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useLibraryStore } from '@/stores/library'
+import FolderPanel from '@/components/library/FolderPanel.vue'
 import { useApi } from '@/composables/useApi'
 import { seriesPosterUrl } from '@/lib/utils'
 import type { ShokoSeries, ShokoEpisode } from '@/lib/types'
@@ -29,6 +31,7 @@ import {
 } from 'lucide-vue-next'
 
 const api = useApi()
+const library = useLibraryStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -39,20 +42,36 @@ const episodesLoading = ref(true)
 
 const seriesId = computed(() => Number(route.params.id))
 
-onMounted(async () => {
+const folders = computed(() => library.folders.filter(folder => library.matches[folder.path]?.shokoId === seriesId.value))
+const episodesFailed = ref(false)
+
+async function loadEpisodes() {
+  episodesLoading.value = true
+  episodesFailed.value = false
   try {
-    const [s, eps] = await Promise.all([
-      api.shokoSeriesDetail(seriesId.value),
-      api.shokoSeriesEpisodes(seriesId.value, true),
-    ])
-    series.value = s
-    episodes.value = eps || []
-  } catch (err: any) {
-    // Shoko might not be available
+    episodes.value = await api.shokoSeriesEpisodes(seriesId.value, true)
+  } catch {
+    episodesFailed.value = true
   } finally {
-    loading.value = false
     episodesLoading.value = false
   }
+}
+
+async function loadSeries() {
+  loading.value = true
+  try {
+    series.value = await api.shokoSeriesDetail(seriesId.value)
+  } catch {
+    series.value = null
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(() => {
+  if (!library.browse) library.load()
+  loadSeries()
+  loadEpisodes()
 })
 
 const posterUrl = computed(() => {
@@ -61,7 +80,7 @@ const posterUrl = computed(() => {
 })
 
 const rating = computed(() => {
-  if (!series.value?.AniDB?.Rating) return null
+  if (!series.value?.AniDB?.Rating?.MaxValue) return null
   const r = series.value.AniDB.Rating
   return (r.Value / (r.MaxValue / 10)).toFixed(1)
 })
@@ -75,8 +94,12 @@ const episodeStats = computed(() => {
 
 function formatAirDate(dateStr?: string): string {
   if (!dateStr) return ''
+  if (dateStr.length === 4) return dateStr
   const d = new Date(dateStr)
-  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+  if (Number.isNaN(d.getTime())) return dateStr
+  return d.toLocaleDateString(undefined, {
+    year: 'numeric', month: 'short', day: dateStr.length === 7 ? undefined : 'numeric', timeZone: 'UTC',
+  })
 }
 </script>
 
@@ -90,7 +113,7 @@ function formatAirDate(dateStr?: string): string {
 
     <!-- Loading -->
     <div v-if="loading" class="space-y-6">
-      <div class="flex gap-6">
+      <div class="flex gap-6 overflow-hidden">
         <Skeleton class="w-48 h-72 rounded-lg flex-shrink-0" />
         <div class="flex-1 space-y-3">
           <Skeleton class="h-8 w-64" />
@@ -135,7 +158,7 @@ function formatAirDate(dateStr?: string): string {
           </div>
 
           <!-- Episode stats -->
-          <div class="flex gap-4 mt-4 text-sm">
+          <div v-if="!episodesLoading && !episodesFailed" class="flex flex-wrap gap-4 mt-4 text-sm">
             <div class="flex items-center gap-1.5">
               <Hash class="h-4 w-4 text-muted-foreground" />
               <span><strong>{{ episodeStats.local }}</strong>/{{ episodeStats.total }} episodes</span>
@@ -157,6 +180,13 @@ function formatAirDate(dateStr?: string): string {
         </div>
       </div>
 
+      <section v-if="folders.length || library.matching || library.mappingError" class="space-y-3 rounded-xl border bg-card p-4">
+        <h2 class="font-semibold">Local files</h2>
+        <p v-if="library.matching" class="text-sm text-muted-foreground">Matching folders…</p>
+        <p v-if="library.mappingError" class="text-sm text-muted-foreground">Some folder matches couldn’t be verified.</p>
+        <FolderPanel v-for="folder in folders" :key="folder.path" :folder="folder" />
+      </section>
+
       <!-- Episodes -->
       <Card glass>
         <CardHeader class="pb-3">
@@ -166,14 +196,17 @@ function formatAirDate(dateStr?: string): string {
           <div v-if="episodesLoading" class="flex items-center justify-center py-8">
             <Loader2 class="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
+          <div v-else-if="episodesFailed" role="alert" class="px-5 text-sm">
+            Couldn’t load episodes. <button class="underline" @click="loadEpisodes">Retry</button>
+          </div>
           <Table v-else>
             <TableHeader>
               <TableRow>
                 <TableHead class="w-16">#</TableHead>
                 <TableHead>Title</TableHead>
-                <TableHead class="w-28">Air Date</TableHead>
+                <TableHead class="hidden w-28 sm:table-cell">Air Date</TableHead>
                 <TableHead class="w-20 text-center">Status</TableHead>
-                <TableHead class="w-20 text-center">Watched</TableHead>
+                <TableHead class="hidden w-20 text-center sm:table-cell">Watched</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -185,19 +218,19 @@ function formatAirDate(dateStr?: string): string {
                 <TableCell class="font-mono text-sm tabular-nums">
                   {{ ep.AniDB?.EpisodeNumber ?? ep.IDs.ID }}
                 </TableCell>
-                <TableCell>
+                <TableCell class="whitespace-normal wrap-anywhere">
                   <div>
                     <span class="text-sm font-medium">{{ ep.Name || ep.AniDB?.Title || 'Unknown' }}</span>
                   </div>
                 </TableCell>
-                <TableCell class="text-xs text-muted-foreground">
+                <TableCell class="hidden text-xs text-muted-foreground sm:table-cell">
                   {{ formatAirDate(ep.AniDB?.AirDate) }}
                 </TableCell>
                 <TableCell class="text-center">
                   <Badge v-if="ep.Size > 0" variant="secondary" class="text-xs">Local</Badge>
                   <Badge v-else variant="destructive" class="text-xs">Missing</Badge>
                 </TableCell>
-                <TableCell class="text-center">
+                <TableCell class="hidden text-center sm:table-cell">
                   <Eye v-if="ep.Watched" class="h-4 w-4 text-primary mx-auto" />
                   <EyeOff v-else class="h-4 w-4 text-muted-foreground/30 mx-auto" />
                 </TableCell>
@@ -216,10 +249,10 @@ function formatAirDate(dateStr?: string): string {
     <!-- Error state -->
     <div v-else class="text-center py-12 text-muted-foreground">
       <Tv class="h-12 w-12 mx-auto mb-4 opacity-40" />
-      <p class="font-medium text-foreground">Series not found</p>
-      <p class="text-sm mt-1">Shoko may not be configured or the series ID is invalid</p>
-      <Button variant="outline" class="mt-4" @click="router.push('/library')">
-        Back to Library
+      <p class="font-medium text-foreground">Couldn’t load this series</p>
+      <p class="text-sm mt-1">Check your Shoko connection or try again.</p>
+      <Button variant="outline" class="mt-4" @click="loadSeries">
+        Retry
       </Button>
     </div>
   </div>

@@ -17,7 +17,7 @@ const hasUnsafe = computed(() => unsafeCount.value > 0)
   <div class="space-y-3">
     <p>
       <strong>{{ preview.totalFiles }}</strong>
-      video file{{ preview.totalFiles !== 1 ? 's' : '' }} will be removed from your library.
+      video file{{ preview.totalFiles !== 1 ? 's' : '' }} selected for removal.
     </p>
 
     <!-- Unsafe files warning -->
@@ -31,17 +31,19 @@ const hasUnsafe = computed(() => unsafeCount.value > 0)
       </div>
       <p class="text-sm">
         <strong>{{ unsafeCount }}</strong>
-        {{ unsafeCount !== 1 ? 'files are' : 'file is' }} the only copy &mdash;
-        the original in your downloads is gone.
+        {{ unsafeCount !== 1 ? 'files have' : 'file has' }} no other confirmed hard link.
         Removing {{ unsafeCount !== 1 ? 'them' : 'it' }} means
         {{ unsafeCount !== 1 ? "they're" : "it's" }} gone for good.
       </p>
+      <ul class="max-h-40 space-y-1 overflow-auto break-all text-left text-xs">
+        <li v-for="file in preview.unsafeFiles" :key="file.path">{{ file.path }}</li>
+      </ul>
     </div>
 
     <!-- Safe files note -->
     <div v-if="safeCount > 0" class="text-sm text-muted-foreground">
       {{ safeCount }} {{ safeCount !== 1 ? 'files' : 'file' }} still
-      {{ safeCount !== 1 ? 'have' : 'has' }} the original in downloads.
+      {{ safeCount !== 1 ? 'have' : 'has' }} another hard link.
     </div>
 
     <!-- Zero files note (undo dialog) -->

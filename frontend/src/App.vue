@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useTransfers } from '@/stores/transfers'
 import { useWebSocket } from '@/composables/useWebSocket'
+import { useLibraryStore } from '@/stores/library'
 import { useAuthStore } from '@/stores/auth'
 import AppSidebar from '@/components/layout/AppSidebar.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
@@ -13,6 +14,7 @@ import { Menu } from 'lucide-vue-next'
 
 const auth = useAuthStore()
 const transfers = useTransfers()
+const library = useLibraryStore()
 const socket = useWebSocket()
 watch(() => auth.authenticated, signedIn => {
   if (signedIn) {
@@ -63,6 +65,7 @@ watch(() => auth.checking, (isChecking) => {
 
 // Close mobile drawer and scroll to top on navigation
 watch(() => route.path, () => {
+  if (route.name !== 'series-detail' && route.name !== 'library') library.browse = undefined
   mobileOpen.value = false
   const main = document.querySelector('main')
   if (main) main.scrollTo({ top: 0 })

@@ -42,6 +42,12 @@ func Close() {
 
 func migrate() error {
 	migrations := []string{
+		`CREATE TABLE IF NOT EXISTS folder_matches (
+   server TEXT NOT NULL,
+   path TEXT NOT NULL,
+   series_id INTEGER NOT NULL,
+   PRIMARY KEY (server, path)
+  )`,
 		`CREATE TABLE IF NOT EXISTS settings (
 			key   TEXT PRIMARY KEY,
 			value TEXT NOT NULL
@@ -126,4 +132,32 @@ func SetSetting(key, value string) error {
 		key, value,
 	)
 	return err
+}
+
+// A zero ID leaves a folder explicitly unmatched. A nil ID restores automatic matching.
+func SaveFolderMatch(server, path string, id *int) error {
+	if id == nil {
+		_, err := DB.Exec("DELETE FROM folder_matches WHERE server=? AND path=?", server, path)
+		return err
+	}
+	_, err := DB.Exec("INSERT OR REPLACE INTO folder_matches(server,path,series_id) VALUES(?,?,?)", server, path, *id)
+	return err
+}
+
+func FolderMatches(server string) (map[string]int, error) {
+	rows, err := DB.Query("SELECT path,series_id FROM folder_matches WHERE server=?", server)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := map[string]int{}
+	for rows.Next() {
+		var path string
+		var id int
+		if err := rows.Scan(&path, &id); err != nil {
+			return nil, err
+		}
+		result[path] = id
+	}
+	return result, rows.Err()
 }

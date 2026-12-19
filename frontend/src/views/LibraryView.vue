@@ -1,599 +1,228 @@
 <script setup lang="ts">
-import { onMounted, ref, computed } from 'vue'
-import { useRouter } from 'vue-router'
-import { useSeriesSearch } from '@/composables/useSeriesSearch'
-import { useApi } from '@/composables/useApi'
+import { computed, onMounted, nextTick, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { Film, FolderOpen, Grid2X2, List, RefreshCw, Search, Star, Tv, X } from 'lucide-vue-next'
 import { usePersistedRef } from '@/composables/usePersistedRef'
-import { seriesPosterUrl } from '@/lib/utils'
-import type { ShokoSeries } from '@/lib/types'
+import { useSeriesSearch } from '@/composables/useSeriesSearch'
 import { useLibraryStore } from '@/stores/library'
-import type { UnlinkPreview } from '@/lib/types'
-import { Card, CardContent } from '@/components/ui/card'
+import { seriesStatus } from '@/lib/library'
+import type { LibraryFolder, SeriesSummary } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Badge } from '@/components/ui/badge'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
-import { Search, RefreshCw, Tv, Film, Loader2, X, Trash2, MoreVertical } from 'lucide-vue-next'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import EmptyState from '@/components/EmptyState.vue'
-import FileSafetyWarning from '@/components/FileSafetyWarning.vue'
-import { toast } from 'vue-sonner'
+import FolderPanel from '@/components/library/FolderPanel.vue'
 
-const api = useApi()
 const router = useRouter()
+const route = useRoute()
 const library = useLibraryStore()
-
-const searchQuery = ref('')
-const activeTab = usePersistedRef('library:tab', 'shows')
-const loading = ref(true)
-const shokoAvailable = ref(false)
-const shokoSeries = ref<ShokoSeries[]>([])
-const shokoTotal = ref(0)
-
-// Pagination
-const shokoPage = ref(1)
-const shokoPageSize = 50
-const hasMoreSeries = computed(() => shokoSeries.value.length < shokoTotal.value)
-const loadingMore = ref(false)
-
-// Folder map for movie posters
-const folderMap = ref<Record<string, { shokoId: number; name: string; posterUrl?: string }>>({})
-
-// Unlink state (for filesystem fallback)
-const unlinkDialogOpen = ref(false)
-const unlinkTarget = ref<{ name: string; path: string; type: 'show' | 'season' | 'movie' }>()
-const unlinkPreview = ref<UnlinkPreview | null>(null)
-const unlinkLoading = ref(false)
-const unlinkExecuting = ref(false)
-
-onMounted(async () => {
-  // Try Shoko first
-  try {
-    const data = await api.shokoSeries(1, shokoPageSize)
-    shokoSeries.value = data.series || []
-    shokoTotal.value = data.total
-    shokoAvailable.value = true
-
-    // Load folder map for movie posters
-    try {
-      folderMap.value = await api.shokoFolderMap()
-    } catch { /* ignore */ }
-  } catch {
-    shokoAvailable.value = false
-  }
-
-  // Always load filesystem data as fallback for movies and unlink
-  library.fetchShows()
-  library.fetchMovies()
-  loading.value = false
-})
-
-const shokoIdToShowPath = computed(() => {
-  const showsByName: Record<string, string> = {}
-  for (const show of library.shows) {
-    showsByName[show.name.toLowerCase()] = show.path
-  }
-  const map: Record<number, string> = {}
-  for (const [folderName, entry] of Object.entries(folderMap.value)) {
-    const path = showsByName[folderName.toLowerCase()]
-    if (path) {
-      map[entry.shokoId] = path
-    }
+const saved = library.browse
+library.browse = undefined
+const tab = usePersistedRef('library:tab', 'shows')
+const viewPreference = usePersistedRef('library:view', 'auto')
+const query = ref(saved?.query ?? '')
+const filter = ref(saved?.filter ?? 'all')
+const limit = ref(saved?.limit ?? 48)
+const selectedPath = ref('')
+const selected = computed(() => library.folders.find(f => f.path === selectedPath.value))
+const online = computed(() => library.shoko === 'ready')
+const view = computed(() => viewPreference.value === 'auto' ? (online.value ? 'grid' : 'list') : viewPreference.value)
+const showSeries = computed(() => online.value && tab.value === 'shows')
+const term = computed(() => query.value.trim().toLowerCase())
+const { results, searching, failed } = useSeriesSearch(computed(() => showSeries.value ? term.value : ''))
+const aliases = computed(() => new Set(results.value.map(s => s.IDs.ID)))
+const page = ref<HTMLElement>()
+const paths = computed(() => {
+  const map = new Map<number, LibraryFolder[]>()
+  for (const folder of library.folders) {
+    const id = library.matches[folder.path]?.shokoId
+    if (id) map.set(id, [...map.get(id) ?? [], folder])
   }
   return map
 })
 
-function getShowPath(seriesId: number): string | null {
-  return shokoIdToShowPath.value[seriesId] ?? null
+interface Entry {
+  key: string
+  name: string
+  poster?: string
+  series?: SeriesSummary
+  folder?: LibraryFolder
 }
 
-const seriesQuery = computed(() => shokoAvailable.value && activeTab.value === 'shows' ? searchQuery.value.trim() : '')
-const { results, searching, failed } = useSeriesSearch(seriesQuery)
-const filteredShokoSeries = computed(() => seriesQuery.value ? results.value : shokoSeries.value)
-
-const filteredShows = computed(() => {
-  if (!searchQuery.value) return library.shows
-  const q = searchQuery.value.toLowerCase()
-  return library.shows.filter(s => s.name.toLowerCase().includes(q))
-})
-
-const filteredMovies = computed(() => {
-  if (!searchQuery.value) return library.movies
-  const q = searchQuery.value.toLowerCase()
-  return library.movies.filter(m => m.name.toLowerCase().includes(q))
-})
-
-function refresh() {
-  loading.value = true
-  shokoPage.value = 1
-  const promises: Promise<void>[] = []
-  if (shokoAvailable.value) {
-    promises.push(
-      api.shokoSeries(1, shokoPageSize).then(data => {
-        shokoSeries.value = data.series || []
-        shokoTotal.value = data.total
-      })
-    )
-  }
-  promises.push(library.fetchShows() as any, library.fetchMovies() as any)
-  Promise.all(promises).finally(() => { loading.value = false })
-}
-
-async function loadMore() {
-  loadingMore.value = true
-  try {
-    shokoPage.value++
-    const data = await api.shokoSeries(shokoPage.value, shokoPageSize)
-    shokoSeries.value.push(...(data.series || []))
-    shokoTotal.value = data.total
-  } catch (err: any) {
-    toast.error('Failed to load more', { description: err.message })
-    shokoPage.value--
-  } finally {
-    loadingMore.value = false
-  }
-}
-
-function moviePosterUrl(movieName: string): string | null {
-  const entry = folderMap.value[movieName]
-  return entry?.posterUrl ?? null
-}
-
-// Unlink helpers (same as before for filesystem fallback)
-const hasUnsafeFiles = computed(() => {
-  return unlinkPreview.value && unlinkPreview.value.unsafeFiles && unlinkPreview.value.unsafeFiles.length > 0
-})
-
-async function openUnlinkDialog(name: string, path: string, type: 'show' | 'season' | 'movie') {
-  unlinkTarget.value = { name, path, type }
-  unlinkPreview.value = null
-  unlinkLoading.value = true
-  unlinkDialogOpen.value = true
-  try {
-    unlinkPreview.value = await api.unlinkPreview(path)
-  } catch (err: any) {
-    toast.error('Failed to check files', { description: err.message })
-    unlinkDialogOpen.value = false
-  } finally {
-    unlinkLoading.value = false
-  }
-}
-
-async function executeUnlink(force: boolean) {
-  if (!unlinkTarget.value) return
-  unlinkExecuting.value = true
-  try {
-    const result = await api.unlink(unlinkTarget.value.path, force)
-    const removed = result.linked
-    const skipped = result.skipped
-    if (removed > 0) {
-      toast.success(`Unlinked: ${unlinkTarget.value.name}`, {
-        description: `Removed ${removed} file${removed !== 1 ? 's' : ''}${skipped > 0 ? `, skipped ${skipped} unsafe` : ''}`,
-      })
-    } else if (skipped > 0) {
-      toast.warning('No files removed', {
-        description: `${skipped} file${skipped !== 1 ? 's' : ''} skipped (only copy, no source)`,
-      })
+const entries = computed(() => {
+  const items: Entry[] = []
+  if (showSeries.value && filter.value !== 'unmatched') {
+    for (const series of library.catalog) {
+      if (filter.value === 'incomplete' && !series.missing) continue
+      if (['airing', 'finished'].includes(filter.value) && seriesStatus(series) !== filter.value) continue
+      const names = [series.name, series.title, ...(paths.value.get(series.id) ?? []).map(f => f.name)]
+      if (term.value && !aliases.value.has(series.id) && !names.some(n => n?.toLowerCase().includes(term.value))) continue
+      items.push({ key: 'series-' + series.id, name: series.name, poster: series.posterUrl, series })
     }
-    unlinkDialogOpen.value = false
-    refresh()
-  } catch (err: any) {
-    toast.error('Unlink failed', { description: err.message })
-  } finally {
-    unlinkExecuting.value = false
   }
+  const folders = tab.value === 'movies' ? library.movies : library.shows
+  for (const folder of folders) {
+    const match = library.matches[folder.path]
+    if (showSeries.value && (library.matching || match?.shokoId || !['all', 'unmatched'].includes(filter.value))) continue
+    if (online.value && filter.value === 'unmatched' && match?.shokoId) continue
+    if (term.value && ![folder.name, match?.name].some(n => n?.toLowerCase().includes(term.value))) continue
+    items.push({ key: folder.path, name: folder.name, folder, poster: match?.posterUrl })
+  }
+  return items
+})
+
+function clear() {
+  filter.value = 'all'
+  query.value = ''
 }
+
+function openEntry(entry: Entry) {
+  if (entry.series) router.push('/library/series/' + entry.series.id)
+  else if (entry.folder) selectedPath.value = entry.folder.path
+}
+
+watch([tab, filter, term], () => { limit.value = 48 })
+watch(() => route.query, params => {
+  if (route.name !== 'library') return
+  if (saved && !page.value) return
+  if (params.tab === 'movies' || params.tab === 'shows') tab.value = params.tab
+  if (params.filter === 'incomplete') {
+    tab.value = 'shows'
+    filter.value = 'incomplete'
+  }
+  if (typeof params.q === 'string') {
+    query.value = params.q
+    filter.value = 'all'
+  }
+}, { immediate: true })
+
+onBeforeRouteLeave(to => {
+  if (to.name === 'series-detail') {
+    library.browse = { query: query.value, filter: filter.value, limit: limit.value, scroll: page.value?.closest('main')?.scrollTop ?? 0 }
+  }
+})
+onMounted(async () => {
+  if (!saved) await library.load()
+  else {
+    await nextTick()
+    page.value?.closest('main')?.scrollTo({ top: saved.scroll })
+  }
+})
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div class="flex items-center justify-between">
-      <div>
-        <h1 class="font-display text-3xl tracking-wider uppercase">Library</h1>
-        <p class="text-muted-foreground text-sm mt-1">Browse your anime collection</p>
-      </div>
-      <Button variant="outline" size="sm" @click="refresh" class="gap-2">
-        <RefreshCw class="h-4 w-4" />
-        Refresh
+  <div ref="page" class="mx-auto max-w-[1600px] space-y-5">
+    <header class="flex items-center justify-between gap-2">
+      <h1 class="text-3xl">Library</h1>
+      <Button variant="outline" size="sm" :disabled="library.loading || library.matching" @click="library.load(true)">
+        <RefreshCw :class="{ 'animate-spin': library.loading || library.matching }" /> Refresh
       </Button>
-    </div>
-
-    <!-- Search -->
-    <div class="relative max-w-sm">
-      <Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-      <Input v-model="searchQuery" placeholder="Search library..." class="pl-9 h-9" />
-      <button
-        v-if="searchQuery"
-        class="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground"
-        @click="searchQuery = ''"
-      >
-        <X class="h-4 w-4" />
-      </button>
-    </div>
-
-    <!-- Loading skeleton grid -->
-    <div v-if="loading" class="space-y-4">
-      <div class="flex gap-2">
-        <Skeleton class="h-9 w-28 rounded-md" />
-        <Skeleton class="h-9 w-28 rounded-md" />
-      </div>
-      <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-        <div v-for="i in 12" :key="i" class="space-y-2">
-          <Skeleton class="aspect-[2/3] rounded-lg w-full" />
-          <Skeleton class="h-4 w-3/4" />
-          <Skeleton class="h-3 w-1/2" />
+    </header>
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex gap-1 rounded-lg bg-muted p-1">
+          <Button v-for="section in ['shows', 'movies']" :key="section" size="sm" :aria-pressed="tab === section"
+            :variant="tab === section ? 'outline' : 'ghost'" @click="tab = section; filter = 'all'">
+            <component :is="section === 'movies' ? Film : Tv" class="hidden sm:block" />
+            {{ section === 'movies' ? 'Movies' : online ? 'Series' : 'Shows' }}
+          </Button>
+        </div>
+        <div class="flex rounded-lg border p-0.5">
+          <Button size="icon-sm" aria-label="Grid view" :aria-pressed="view === 'grid'" :variant="view === 'grid' ? 'secondary' : 'ghost'" @click="viewPreference = 'grid'"><Grid2X2 /></Button>
+          <Button size="icon-sm" aria-label="List view" :aria-pressed="view === 'list'" :variant="view === 'list' ? 'secondary' : 'ghost'" @click="viewPreference = 'list'"><List /></Button>
         </div>
       </div>
+      <div class="flex flex-wrap gap-2">
+        <div class="relative min-w-40 flex-1 sm:max-w-md">
+          <Search class="absolute top-2.5 left-3 size-4 text-muted-foreground" />
+          <Input v-model="query" class="px-9" placeholder="Search library…" aria-label="Search library" />
+          <button v-if="query" aria-label="Clear search" class="absolute top-0 right-0 p-2.5" @click="query = ''"><X class="size-4" /></button>
+        </div>
+        <select v-if="online" v-model="filter" class="filter-select" aria-label="Library filter">
+          <option value="all">All titles</option>
+          <template v-if="showSeries">
+            <option value="incomplete">Incomplete</option>
+            <option value="airing">Currently airing</option>
+            <option value="finished">Finished airing</option>
+          </template>
+          <option value="unmatched">Unmatched folders</option>
+        </select>
+        <span v-if="!library.loading" class="flex items-center text-xs text-muted-foreground" role="status">
+          {{ entries.length }} {{ entries.length === 1 ? 'title' : 'titles' }}{{ searching ? ' · Searching aliases…' : library.matching ? ' · Matching folders…' : '' }}
+        </span>
+      </div>
     </div>
 
-    <!-- Shoko-powered card grid -->
-    <template v-else-if="shokoAvailable">
-      <Tabs v-model="activeTab">
-        <TabsList>
-          <TabsTrigger value="shows" class="gap-2">
-            <Tv class="h-4 w-4" />
-            Series ({{ shokoTotal }})
-          </TabsTrigger>
-          <TabsTrigger value="movies" class="gap-2">
-            <Film class="h-4 w-4" />
-            Movies ({{ library.movies.length }})
-          </TabsTrigger>
-        </TabsList>
+    <p v-if="library.localError" class="text-sm text-destructive" role="alert">Couldn’t read all local folders. Check the directory settings.</p>
+    <p v-if="library.shoko === 'offline'" role="status" class="text-sm text-amber-700 dark:text-amber-400">Shoko unavailable. Showing local folders.</p>
+    <p v-else-if="library.mappingError" role="status" class="text-sm text-amber-700 dark:text-amber-400">Some folder matches couldn’t be verified. Refresh to retry.</p>
+    <p v-if="failed" role="status" class="text-sm text-muted-foreground">Shoko alias search unavailable. Showing title matches.</p>
 
-        <TabsContent value="shows">
-          <p v-if="searching" role="status">Searching Shoko…</p>
-          <p v-else-if="failed" role="alert">Couldn’t search Shoko. Check the connection and try again.</p>
-          <div v-else-if="filteredShokoSeries.length === 0" class="py-12">
-            <EmptyState
-              v-if="searchQuery"
-              :icon="Search"
-              :heading="`No results for &quot;${searchQuery}&quot;`"
-              action-label="Clear filter"
-              action-variant="outline"
-              @action="searchQuery = ''"
-            />
-            <EmptyState
-              v-else
-              :icon="Tv"
-              heading="No shows yet"
-              description="Link anime from your downloads to start building your library"
-              action-label="Link New Content"
-              @action="router.push('/link')"
-            />
-          </div>
-
-          <div v-else class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-            <div
-              v-for="series in filteredShokoSeries"
-              :key="series.IDs.ID"
-              class="group text-left cursor-pointer"
-              @click="router.push(`/library/series/${series.IDs.ID}`)"
-            >
-              <!-- Poster -->
-              <div class="relative aspect-[2/3] rounded-lg overflow-hidden bg-muted mb-2 ring-1 ring-border/50 group-hover:ring-primary/50 transition-all">
-                <img
-                  v-if="seriesPosterUrl(series.Images)"
-                  :src="seriesPosterUrl(series.Images)!"
-                  :alt="series.Name"
-                  class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  loading="lazy"
-                />
-                <div v-else class="w-full h-full flex items-center justify-center">
-                  <Tv class="h-10 w-10 text-muted-foreground/30" />
-                </div>
-
-                <!-- Episode count overlay -->
-                <div class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-2 pt-6">
-                  <div class="flex items-center gap-1.5">
-                    <Badge
-                      :variant="(series.Sizes?.Missing?.Episodes ?? 0) > 0 ? 'destructive' : 'secondary'"
-                      class="text-xs"
-                    >
-                      {{ series.Sizes?.Local?.Episodes ?? series.Size }}/{{ series.Sizes?.Total?.Episodes || '?' }}
-                    </Badge>
-                    <Badge v-if="(series.Sizes?.Watched?.Episodes ?? 0) > 0" variant="outline" class="text-xs text-white border-white/30">
-                      {{ series.Sizes.Watched.Episodes }} seen
-                    </Badge>
-                  </div>
-                </div>
-
-                <!-- Rating badge -->
-                <div v-if="series.AniDB?.Rating" class="absolute top-2 right-2">
-                  <Badge variant="secondary" class="text-xs font-mono">
-                    {{ (series.AniDB.Rating.Value / (series.AniDB.Rating.MaxValue / 10)).toFixed(1) }}
-                  </Badge>
-                </div>
-
-                <!-- Context menu -->
-                <div v-if="getShowPath(series.IDs.ID)" class="absolute top-2 left-2 opacity-0 group-hover:opacity-100 transition-opacity" @click.stop>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger as-child>
-                      <Button variant="secondary" size="icon" class="h-7 w-7 rounded-full shadow-md">
-                        <MoreVertical class="h-3.5 w-3.5" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start">
-                      <DropdownMenuItem
-                        class="text-destructive"
-                        @click="openUnlinkDialog(series.Name, getShowPath(series.IDs.ID)!, 'show')"
-                      >
-                        <Trash2 class="h-4 w-4 mr-2" />
-                        Unlink
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              </div>
-
-              <!-- Title -->
-              <p class="text-sm font-medium leading-tight line-clamp-2 min-h-[2.5rem] group-hover:text-primary transition-colors">
-                {{ series.Name }}
-              </p>
-              <p v-if="series.AniDB?.Type" class="text-xs text-muted-foreground mt-0.5">{{ series.AniDB.Type }}</p>
-            </div>
-          </div>
-
-          <!-- Load More -->
-          <div v-if="hasMoreSeries && !searchQuery" class="flex justify-center pt-4">
-            <Button variant="outline" @click="loadMore" :disabled="loadingMore" class="gap-2">
-              <Loader2 v-if="loadingMore" class="h-4 w-4 animate-spin" />
-              Load More ({{ shokoSeries.length }}/{{ shokoTotal }})
-            </Button>
-          </div>
-        </TabsContent>
-
-        <!-- Movies tab with poster grid -->
-        <TabsContent value="movies">
-          <div v-if="filteredMovies.length === 0" class="py-12">
-            <EmptyState
-              v-if="searchQuery"
-              :icon="Search"
-              :heading="`No results for &quot;${searchQuery}&quot;`"
-              action-label="Clear filter"
-              action-variant="outline"
-              @action="searchQuery = ''"
-            />
-            <EmptyState
-              v-else
-              :icon="Film"
-              heading="No movies yet"
-              description="Link anime movies from your downloads"
-              action-label="Link New Content"
-              @action="router.push('/link')"
-            />
-          </div>
-
-          <div v-else class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-            <div
-              v-for="movie in filteredMovies"
-              :key="movie.path"
-              class="group text-left"
-            >
-              <div class="relative aspect-[2/3] rounded-lg overflow-hidden bg-muted mb-2 ring-1 ring-border/50">
-                <img
-                  v-if="moviePosterUrl(movie.name)"
-                  :src="moviePosterUrl(movie.name)!"
-                  :alt="movie.name"
-                  class="w-full h-full object-cover"
-                  loading="lazy"
-                />
-                <div v-else class="w-full h-full flex items-center justify-center">
-                  <Film class="h-10 w-10 text-muted-foreground/30" />
-                </div>
-                <div class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-2 pt-6">
-                  <Badge variant="secondary" class="text-xs">
-                    {{ movie.files }} file{{ movie.files !== 1 ? 's' : '' }}
-                  </Badge>
-                </div>
-              </div>
-              <div class="flex items-start justify-between gap-1">
-                <p class="text-sm font-medium leading-tight line-clamp-2 min-h-[2.5rem]">{{ movie.name }}</p>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-6 w-6 shrink-0 text-muted-foreground hover:text-destructive"
-                  @click="openUnlinkDialog(movie.name, movie.path, 'movie')"
-                  title="Unlink movie"
-                >
-                  <Trash2 class="h-3 w-3" />
-                </Button>
-              </div>
-            </div>
-          </div>
-        </TabsContent>
-      </Tabs>
-    </template>
-
-    <!-- Filesystem fallback (when Shoko is not available) -->
-    <template v-else>
-      <Tabs v-model="activeTab">
-        <TabsList>
-          <TabsTrigger value="shows" class="gap-2">
-            <Tv class="h-4 w-4" />
-            Shows ({{ library.shows.length }})
-          </TabsTrigger>
-          <TabsTrigger value="movies" class="gap-2">
-            <Film class="h-4 w-4" />
-            Movies ({{ library.movies.length }})
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="shows">
-          <Card glass>
-            <CardContent class="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Show</TableHead>
-                    <TableHead class="w-32">Seasons</TableHead>
-                    <TableHead class="w-32">Episodes</TableHead>
-                    <TableHead class="w-24 text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <TableRow v-for="show in filteredShows" :key="show.path">
-                    <TableCell class="font-medium">
-                      {{ show.name }}
-                      <div v-if="show.seasons.length" class="mt-1 flex flex-wrap gap-1">
-                        <Badge
-                          v-for="season in show.seasons"
-                          :key="season.path"
-                          variant="secondary"
-                          class="text-xs cursor-pointer hover:bg-destructive/20 transition-colors"
-                          @click="openUnlinkDialog(`${show.name} - Season ${season.number}`, season.path, 'season')"
-                          :title="`Click to unlink Season ${season.number}`"
-                        >
-                          S{{ season.number }} ({{ season.episodes }})
-                        </Badge>
-                      </div>
-                    </TableCell>
-                    <TableCell>{{ show.seasons.length }}</TableCell>
-                    <TableCell>{{ show.episodes }}</TableCell>
-                    <TableCell class="text-right">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        class="h-8 w-8 text-muted-foreground hover:text-destructive"
-                        @click="openUnlinkDialog(show.name, show.path, 'show')"
-                        title="Unlink entire show"
-                      >
-                        <Trash2 class="h-4 w-4" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                  <TableRow v-if="!filteredShows.length">
-                    <TableCell colspan="4">
-                      <EmptyState
-                        :icon="Tv"
-                        heading="No shows yet"
-                        description="Link anime from your downloads to start building your library"
-                        action-label="Link New Content"
-                        @action="router.push('/link')"
-                      />
-                    </TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="movies">
-          <Card glass>
-            <CardContent class="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Movie</TableHead>
-                    <TableHead class="w-32">Files</TableHead>
-                    <TableHead class="w-24 text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <TableRow v-for="movie in filteredMovies" :key="movie.path">
-                    <TableCell class="font-medium">{{ movie.name }}</TableCell>
-                    <TableCell>{{ movie.files }}</TableCell>
-                    <TableCell class="text-right">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        class="h-8 w-8 text-muted-foreground hover:text-destructive"
-                        @click="openUnlinkDialog(movie.name, movie.path, 'movie')"
-                        title="Unlink movie"
-                      >
-                        <Trash2 class="h-4 w-4" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                  <TableRow v-if="!filteredMovies.length">
-                    <TableCell colspan="3">
-                      <EmptyState
-                        :icon="Film"
-                        heading="No movies yet"
-                        description="Link anime movies from your downloads"
-                        action-label="Link New Content"
-                        @action="router.push('/link')"
-                      />
-                    </TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
-    </template>
-
-    <!-- Unlink confirmation dialog -->
-    <AlertDialog v-model:open="unlinkDialogOpen">
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Unlink {{ unlinkTarget?.name }}?</AlertDialogTitle>
-          <AlertDialogDescription v-if="unlinkLoading" class="flex items-center gap-2">
-            <Loader2 class="h-4 w-4 animate-spin" />
-            Checking file safety...
-          </AlertDialogDescription>
-          <AlertDialogDescription v-else-if="unlinkPreview" as="div">
-            <FileSafetyWarning :preview="unlinkPreview" />
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter v-if="!unlinkLoading && unlinkPreview">
-          <AlertDialogCancel :disabled="unlinkExecuting">Cancel</AlertDialogCancel>
-          <template v-if="hasUnsafeFiles">
-            <Button
-              v-if="unlinkPreview!.safeFiles && unlinkPreview!.safeFiles.length > 0"
-              variant="outline"
-              @click="executeUnlink(false)"
-              :disabled="unlinkExecuting"
-              class="gap-2"
-            >
-              <Loader2 v-if="unlinkExecuting" class="h-4 w-4 animate-spin" />
-              Remove safe only
-            </Button>
-            <AlertDialogAction
-              @click.prevent="executeUnlink(true)"
-              :disabled="unlinkExecuting"
-              class="bg-destructive text-destructive-foreground hover:bg-destructive/90 gap-2"
-            >
-              <Loader2 v-if="unlinkExecuting" class="h-4 w-4 animate-spin" />
-              Remove all
-            </AlertDialogAction>
-          </template>
-          <AlertDialogAction
-            v-else
-            @click.prevent="executeUnlink(false)"
-            :disabled="unlinkExecuting"
-            class="bg-destructive text-destructive-foreground hover:bg-destructive/90 gap-2"
-          >
-            <Loader2 v-if="unlinkExecuting" class="h-4 w-4 animate-spin" />
-            Remove
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <div v-if="library.loading" class="poster-grid">
+      <Skeleton v-for="i in 8" :key="i" class="aspect-[2/3]" />
+    </div>
+    <EmptyState v-else-if="!entries.length && !searching && !library.matching && !library.localError"
+      :icon="term || filter !== 'all' ? Search : FolderOpen"
+      :heading="term || filter !== 'all' ? 'No matching titles' : 'No titles yet'"
+      :action-label="term || filter !== 'all' ? 'Clear filters' : 'Link files'"
+      @action="term || filter !== 'all' ? clear() : router.push('/link')" />
+    <div v-else :class="view === 'grid' ? 'poster-grid' : 'divide-y rounded-xl border bg-card'">
+      <article v-for="entry in entries.slice(0, limit)" :key="entry.key"
+        class="relative min-w-0" :class="view === 'list' ? 'p-3 hover:bg-muted/50' : ''">
+        <button class="group w-full min-w-0 rounded-lg text-left focus-visible:ring-2 focus-visible:ring-ring"
+          :class="view === 'list' ? 'flex items-center gap-3' : 'block'" @click="openEntry(entry)">
+          <span class="relative flex aspect-[2/3] items-center justify-center overflow-hidden rounded-lg border bg-muted"
+            :class="view === 'list' ? 'w-11 shrink-0' : 'mb-2 w-full'">
+            <img v-if="entry.poster" :src="entry.poster" alt="" class="absolute inset-0 size-full object-cover transition-transform group-hover:scale-105"
+              loading="lazy" @error="($event.target as HTMLImageElement).style.display = 'none'" />
+            <component :is="tab === 'movies' ? Film : Tv" class="size-1/4 text-muted-foreground/50" />
+            <span v-if="entry.series?.rating && view === 'grid'" class="absolute top-2 right-2 flex items-center gap-1 rounded bg-black/80 px-1.5 py-1 text-xs text-white">
+              <Star class="size-3 fill-amber-400 text-amber-400" />{{ entry.series.rating.toFixed(1) }}
+            </span>
+          </span>
+          <span class="block min-w-0" :class="view === 'list' && entry.series && paths.has(entry.series.id) ? 'pr-16' : ''">
+            <span class="line-clamp-2 wrap-anywhere text-sm leading-5 font-semibold group-hover:text-primary" :title="entry.name">{{ entry.name }}</span>
+            <span v-if="entry.series" class="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <span>{{ entry.series.local }}/{{ entry.series.total || '?' }} ep</span>
+              <span v-if="entry.series.missing" class="text-amber-700 dark:text-amber-400">{{ entry.series.missing }} missing</span>
+              <span v-if="entry.series.watched">{{ entry.series.watched }} seen</span>
+              <span v-if="entry.series.type">{{ entry.series.type }}</span>
+            </span>
+            <span v-else-if="entry.folder" class="mt-1 block text-xs text-muted-foreground">
+              <template v-if="'seasons' in entry.folder">{{ entry.folder.seasons.length }} season{{ entry.folder.seasons.length === 1 ? '' : 's' }} · {{ entry.folder.episodes }} ep</template>
+              <template v-else>{{ entry.folder.files }} file{{ entry.folder.files === 1 ? '' : 's' }}</template>
+              <span v-if="online && !library.matches[entry.folder.path]?.shokoId"> · Unmatched</span>
+            </span>
+          </span>
+        </button>
+        <button v-if="entry.series && paths.get(entry.series.id)?.length === 1"
+          class="absolute flex items-center gap-1 rounded-md p-2 text-xs hover:underline"
+          :class="view === 'list' ? 'right-3 top-1/2 -translate-y-1/2 bg-muted' : 'left-2 top-2 bg-black/80 text-white'"
+          :aria-label="'Files for ' + entry.name" @click="selectedPath = paths.get(entry.series.id)![0]!.path">
+          <FolderOpen class="size-4" /><span v-if="view === 'list'">Files</span>
+        </button>
+      </article>
+    </div>
+    <div v-if="entries.length > limit" class="text-center">
+      <Button variant="outline" @click="limit += 48">Load more ({{ limit }}/{{ entries.length }})</Button>
+    </div>
+    <Dialog :open="!!selected" @update:open="value => { if (!value) selectedPath = '' }">
+      <DialogContent v-if="selected" class="max-h-[90dvh] overflow-auto sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle class="wrap-anywhere pr-6">{{ selected.name }}</DialogTitle>
+          <DialogDescription>Local library files</DialogDescription>
+        </DialogHeader>
+        <FolderPanel :folder="selected" @removed="selectedPath = ''" />
+      </DialogContent>
+    </Dialog>
   </div>
 </template>
+
+<style scoped>
+.poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(150px, 46%), 1fr));
+  gap: 1.25rem 1rem;
+}
+</style>

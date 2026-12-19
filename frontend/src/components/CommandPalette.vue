@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useLibraryStore } from '@/stores/library'
 import {
@@ -38,6 +38,10 @@ const navigationItems = [
   { name: 'Settings', path: '/settings', icon: Settings },
 ]
 
+watch(model, open => {
+  if (open) library.fetchLocal()
+})
+
 const shows = computed(() => library.shows ?? [])
 const movies = computed(() => library.movies ?? [])
 
@@ -48,12 +52,12 @@ function navigate(path: string) {
 
 function navigateToShow(name: string) {
   model.value = false
-  router.push('/library')
+  router.push({ path: '/library', query: { tab: 'shows', q: name } })
 }
 
 function navigateToMovie(name: string) {
   model.value = false
-  router.push('/library')
+  router.push({ path: '/library', query: { tab: 'movies', q: name } })
 }
 </script>
 

@@ -4,10 +4,11 @@ import "time"
 
 // Show represents an anime series in the media library.
 type Show struct {
-	Name     string   `json:"name"`
-	Path     string   `json:"path"`
-	Seasons  []Season `json:"seasons"`
-	Episodes int      `json:"episodes"`
+	LooseFiles []string `json:"looseFiles"`
+	Name       string   `json:"name"`
+	Path       string   `json:"path"`
+	Seasons    []Season `json:"seasons"`
+	Episodes   int      `json:"episodes"`
 }
 
 // Season represents a season directory within a show.
@@ -20,9 +21,10 @@ type Season struct {
 
 // Movie represents a movie in the movies library.
 type Movie struct {
-	Name  string `json:"name"`
-	Path  string `json:"path"`
-	Files int    `json:"files"`
+	Filenames []string `json:"filenames"`
+	Name      string   `json:"name"`
+	Path      string   `json:"path"`
+	Files     int      `json:"files"`
 }
 
 // DownloadItem represents a folder or file in the download directory.

@@ -51,9 +51,10 @@ func ScanLibrary(mediaDir string) ([]models.Show, error) {
 
 		showPath := filepath.Join(mediaDir, entry.Name())
 		show := models.Show{
-			Name:    entry.Name(),
-			Path:    showPath,
-			Seasons: []models.Season{},
+			Name:       entry.Name(),
+			Path:       showPath,
+			Seasons:    []models.Season{},
+			LooseFiles: []string{},
 		}
 
 		// Scan seasons
@@ -64,6 +65,9 @@ func ScanLibrary(mediaDir string) ([]models.Show, error) {
 
 		for _, se := range seasonEntries {
 			if !se.IsDir() {
+				if IsVideo(se.Name()) {
+					show.LooseFiles = append(show.LooseFiles, se.Name())
+				}
 				continue
 			}
 
@@ -85,7 +89,7 @@ func ScanLibrary(mediaDir string) ([]models.Show, error) {
 		}
 
 		// Also count loose videos at show root
-		show.Episodes += countVideosFlat(showPath)
+		show.Episodes += len(show.LooseFiles)
 
 		sort.Slice(show.Seasons, func(i, j int) bool {
 			return show.Seasons[i].Number < show.Seasons[j].Number
@@ -118,11 +122,12 @@ func ScanMovies(moviesDir string) ([]models.Movie, error) {
 		}
 
 		moviePath := filepath.Join(moviesDir, entry.Name())
-		fileCount := countVideos(moviePath)
+		files := collectVideos(moviePath)
 		movies = append(movies, models.Movie{
-			Name:  entry.Name(),
-			Path:  moviePath,
-			Files: fileCount,
+			Name:      entry.Name(),
+			Path:      moviePath,
+			Files:     len(files),
+			Filenames: files,
 		})
 	}
 
@@ -301,21 +306,7 @@ func countVideos(dir string) int {
 	return count
 }
 
-func countVideosFlat(dir string) int {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0
-	}
-	count := 0
-	for _, e := range entries {
-		if !e.IsDir() && IsVideo(e.Name()) {
-			count++
-		}
-	}
-	return count
-}
-
-// collectVideos walks a directory and returns sorted video filenames (names only, not paths).
+// collectVideos walks a directory and returns sorted paths relative to the selected folder.
 func collectVideos(dir string) []string {
 	files := []string{}
 	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
@@ -323,7 +314,9 @@ func collectVideos(dir string) []string {
 			return nil
 		}
 		if !info.IsDir() && IsVideo(info.Name()) {
-			files = append(files, info.Name())
+			if relative, err := filepath.Rel(dir, path); err == nil {
+				files = append(files, relative)
+			}
 		}
 		return nil
 	})

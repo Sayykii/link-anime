@@ -1,68 +1,76 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
-import { useApi } from '@/composables/useApi'
-import type { Show, Movie, DownloadItem, LibraryStats } from '@/lib/types'
+import { computed, ref, shallowRef } from 'vue'
+import { ApiError, useApi } from '@/composables/useApi'
+import type { Show, Movie, FolderMatch, SeriesSummary } from '@/lib/types'
 
 export const useLibraryStore = defineStore('library', () => {
   const api = useApi()
-
   const shows = ref<Show[]>([])
   const movies = ref<Movie[]>([])
-  const downloads = ref<DownloadItem[]>([])
   const pendingSources = ref<string[]>([])
-  const stats = ref<LibraryStats | null>(null)
+  const catalog = shallowRef<SeriesSummary[]>([])
+  const matches = shallowRef<Record<string, FolderMatch>>({})
+  const shoko = ref<'loading' | 'ready' | 'offline' | 'unconfigured'>('loading')
+  const localError = ref(false)
+  const mappingError = ref(false)
   const loading = ref(false)
+  const matching = ref(false)
+  const folders = computed(() => [...shows.value, ...movies.value])
+  const browse = ref<{ query: string; filter: string; scroll: number; limit: number }>()
+  let revision = 0
 
   async function fetchShows() {
-    loading.value = true
-    try {
-      shows.value = await api.getShows() ?? []
-    } finally {
-      loading.value = false
-    }
+    shows.value = await api.getShows() ?? []
   }
 
   async function fetchMovies() {
-    loading.value = true
-    try {
-      movies.value = await api.getMovies() ?? []
-    } finally {
-      loading.value = false
-    }
+    movies.value = await api.getMovies() ?? []
   }
 
-  async function fetchDownloads() {
-    loading.value = true
-    try {
-      downloads.value = await api.getDownloads()
-    } finally {
-      loading.value = false
-    }
+  async function fetchLocal() {
+    const results = await Promise.allSettled([fetchShows(), fetchMovies()])
+    localError.value = results.some(result => result.status === 'rejected')
+    if (results[0].status === 'rejected') shows.value = []
+    if (results[1].status === 'rejected') movies.value = []
   }
 
-  async function fetchStats() {
+  async function fetchMatches(refresh = false) {
+    const current = ++revision
+    matching.value = true
     try {
-      stats.value = await api.getStats()
+      const result = await api.folderMatches(refresh)
+      if (current !== revision) return
+      matches.value = result.matches
+      mappingError.value = result.fileLookupFailed
     } catch {
-      // ignore
+      if (current !== revision) return
+      matches.value = {}
+      mappingError.value = true
+    } finally {
+      if (current === revision) matching.value = false
     }
   }
 
-  async function refreshAll() {
-    await Promise.all([fetchShows(), fetchMovies(), fetchStats()])
+  async function load(refresh = false) {
+    if (loading.value) return
+    loading.value = true
+    const local = fetchLocal()
+    try {
+      catalog.value = await api.catalog(refresh)
+      shoko.value = 'ready'
+      fetchMatches(refresh)
+    } catch (e) {
+      shoko.value = e instanceof ApiError && e.status === 400 ? 'unconfigured' : 'offline'
+      catalog.value = []
+      revision++
+      matching.value = mappingError.value = false
+      matches.value = {}
+    } finally {
+      await local
+      loading.value = false
+    }
   }
 
-  return {
-    pendingSources,
-    shows,
-    movies,
-    downloads,
-    stats,
-    loading,
-    fetchShows,
-    fetchMovies,
-    fetchDownloads,
-    fetchStats,
-    refreshAll,
-  }
+  return { shows, movies, pendingSources, folders, catalog, matches, shoko, browse,
+    localError, mappingError, loading, matching, fetchShows, fetchMovies, fetchLocal, fetchMatches, load }
 })

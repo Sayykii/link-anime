@@ -15,11 +15,17 @@ import (
 
 // Client is a Shoko Server API client.
 type Client struct {
-	baseURL  string
-	apiKey   string
-	client   *http.Client
-	actionMu sync.Mutex
-	importID string
+	baseURL      string
+	apiKey       string
+	client       *http.Client
+	actionMu     sync.Mutex
+	importID     string
+	catalogMu    sync.Mutex
+	catalog      []SeriesSummary
+	catalogUntil time.Time
+	foldersMu    sync.Mutex
+	folders      SeriesFolderMap
+	foldersUntil time.Time
 }
 
 // New creates a new Shoko client.
@@ -30,6 +36,8 @@ func New(baseURL, apiKey string) *Client {
 		client:  &http.Client{Timeout: 30 * time.Second},
 	}
 }
+
+func (c *Client) ServerURL() string { return c.baseURL }
 
 // IsConfigured returns true if the Shoko URL is set.
 func (c *Client) IsConfigured() bool {

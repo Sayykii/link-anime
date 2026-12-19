@@ -3,6 +3,7 @@
 export interface Show {
   name: string
   path: string
+  looseFiles: string[]
   seasons: Season[]
   episodes: number
 }
@@ -15,6 +16,7 @@ export interface Season {
 }
 
 export interface Movie {
+  filenames: string[]
   name: string
   path: string
   files: number
@@ -287,3 +289,27 @@ export interface ShokoDashboard {
   continueWatching: ShokoDashboardEpisode[] | null
   calendar: ShokoDashboardEpisode[] | null
 }
+
+export interface SeriesSummary {
+  id: number
+  name: string
+  title?: string
+  type?: string
+  airDate?: string
+  endDate?: string
+  posterUrl?: string
+  local: number
+  total: number
+  missing: number
+  watched: number
+  rating?: number
+}
+
+export interface FolderMatch {
+  shokoId: number
+  name: string
+  posterUrl?: string
+  source: 'manual' | 'files' | 'title'
+}
+
+export type LibraryFolder = Show | Movie
