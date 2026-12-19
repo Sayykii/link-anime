@@ -37,6 +37,8 @@ export interface DownloadItem {
 }
 
 export interface LinkRequest {
+  seasonMap?: Record<number, number>
+  remember?: boolean
   source: string
   type: 'series' | 'movie'
   name: string
@@ -45,6 +47,9 @@ export interface LinkRequest {
 }
 
 export interface LinkResult {
+  details?: FilePlan[]
+  conflicts: number
+  error?: string
   linked: number
   skipped: number
   failed: number
@@ -54,6 +59,8 @@ export interface LinkResult {
 }
 
 export interface HistoryEntry {
+  batchId: string
+  undone: number
   id: number
   timestamp: string
   mediaType: string
@@ -118,6 +125,7 @@ export interface WSMessage {
 }
 
 export interface LinkProgress {
+  revision?: string
   file: string
   status: 'linked' | 'skipped' | 'failed'
   current: number
@@ -314,3 +322,49 @@ export interface FolderMatch {
 }
 
 export type LibraryFolder = Show | Movie
+
+export interface FilePlan {
+  source: string
+  destination: string
+  status: 'ready' | 'linked' | 'same' | 'conflict' | 'collision' | 'failed'
+  reason?: string
+  size: number
+  season: number
+}
+
+export interface LinkBatch {
+  id?: string
+  revision: string
+  results: LinkResult[]
+}
+
+export interface ReleaseMapping {
+  sourceKind: 'movie' | 'series' | 'pack'
+  title: string
+  sourceSeason: number
+  type: 'series' | 'movie'
+  name: string
+  season: number
+  seasonMap?: Record<number, number>
+}
+
+export type FileState = 'linked' | 'undone' | 'missing-source' | 'missing-link' | 'mismatch' | 'replaced' | 'unverified'
+
+export interface HistoryFile {
+  id: number
+  batchId: string
+  historyId: number
+  filePath: string
+  sourcePath: string
+  status: FileState
+}
+
+export interface HealthReport {
+  checked: number
+  issues: {
+    kind: FileState | 'duplicate-season' | 'untracked' | 'unreadable'
+    path: string
+    related?: string
+    batchId?: string
+  }[]
+}

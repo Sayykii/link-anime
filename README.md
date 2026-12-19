@@ -11,16 +11,30 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 - **Hardlinks** anime files from a downloads directory into organized show/season folders (same filesystem, no extra disk usage)
 - **Dashboard** shows pending links, active downloads, service status and recent activity
 - **Downloads** groups loose episodes by title and shows which releases are partially linked
-- **Link wizard** detects episode and season markers, reuses existing season folders and previews each destination
+- **Link wizard** suggests existing folders, previews a batch of downloads and lets you correct each destination
 - **Library browser** searches local folders and the Shoko catalog, shows missing episodes and lets you inspect files before unlinking
 - **Hardlink safety** — warns before removing files that are the last remaining copy (nlink=1)
-- **Undo** — revert the last link operation with one click
+- **History** groups links by batch and lets you undo a whole batch or individual files
+- **Check links** reports missing files, changed hardlinks, untracked videos and duplicate season folders
 - **qBittorrent integration** — view active torrents with live progress updates via WebSocket, add torrents by magnet link, search Nyaa directly from the UI
 - **RSS watch rules** — auto-download new episodes from Nyaa RSS based on configurable rules
 - **Shoko Server integration** queues Import New Files after linking
 - **Notifications** — Discord webhooks, ntfy, or generic webhook on link/download events
 - **Download monitor** — polls qBit every 5s, broadcasts live progress via WebSocket, notifies on completion
 - **Dark mode** with a Steel Ball Run (JoJo) inspired theme
+
+## Linking and correcting files
+
+1. In **Link**, open one download or select several to review together.
+2. Check each folder, media type and season. Choose an existing folder or type a new name. For a season pack, you can redirect each season separately. **Use filename** resets one row to the values parsed from the download.
+3. Optionally select **Remember** to suggest your choice for future releases with the same parsed title, original season and release type. **Saved destinations → Forget** removes a suggestion without changing existing links.
+4. Expand the file counts to inspect the paths. The wizard skips identical hardlinks and blocks conflicting destinations. Confirm the batch when the preview looks right.
+
+To correct a completed link, expand its batch in **History**, check the files and choose **Undo selected**. You can also choose **Undo batch** and review the selection before removal. Undo checks that the original download and library file are still hardlinked. It keeps files it cannot verify. Earlier history entries remain separate.
+
+After undoing a whole batch, choose **Review again** to reopen its downloads in the wizard. For a partial undo, select the affected download in **Link**. Turn on linked downloads if the source is hidden.
+
+Use **Check links** in Library or History to inspect problems. This scan is read-only. Untracked videos can include files you added yourself.
 
 ## Stack
 

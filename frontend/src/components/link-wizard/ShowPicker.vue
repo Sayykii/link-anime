@@ -25,7 +25,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
-  'select-show': [show: Show]
 }>()
 
 const open = ref(false)
@@ -70,7 +69,6 @@ function applyDraft() {
 
 function chooseShow(show: Show) {
   emit('update:modelValue', show.name)
-  emit('select-show', show)
   open.value = false
 }
 
@@ -86,17 +84,18 @@ const noun = computed(() => (props.mediaType === 'series' ? 'series' : 'movie'))
   <Dialog v-model:open="open">
     <DialogTrigger as-child>
       <button
+        :aria-label="'Choose ' + noun + ' folder, ' + (modelValue || placeholder || 'new folder')"
         type="button"
-        class="flex w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 py-1.5 text-left text-sm transition-colors hover:bg-accent/50"
+        class="flex w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 py-1.5 text-left text-sm transition-colors hover:bg-accent/50"
       >
-        <span class="truncate" :class="modelValue ? '' : 'text-muted-foreground'">
+        <span class="truncate" :title="modelValue" :class="modelValue ? '' : 'text-muted-foreground'">
           {{ modelValue || placeholder || `Choose ${noun}` }}
         </span>
         <ChevronDown class="h-4 w-4 shrink-0 text-muted-foreground" />
       </button>
     </DialogTrigger>
 
-    <DialogContent class="sm:max-w-lg">
+    <DialogContent class="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
       <DialogHeader>
         <DialogTitle class="capitalize">Choose {{ noun }}</DialogTitle>
         <DialogDescription>

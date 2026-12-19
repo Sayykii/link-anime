@@ -1,4 +1,4 @@
-import type { SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
+import type { LinkBatch, HistoryFile, HealthReport, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
 
 export class ApiError extends Error {
   status: number
@@ -61,6 +61,11 @@ export function useApi() {
     undoPreview: () => request<{ preview: UnlinkPreview; entry: HistoryEntry }>('GET', '/link/undo/preview'),
     undo: (force = false) => request<{ result: LinkResult; entry: HistoryEntry }>('POST', '/link/undo', { force }),
 
+    previewBatch: (items: LinkRequest[]) => request<LinkBatch>('POST', '/link/batch/preview', { items }),
+    executeBatch: (items: LinkRequest[], revision: string) => request<LinkBatch>('POST', '/link/batch', { items, revision }),
+    mappings: () => request<ReleaseMapping[]>('GET', '/link/mappings'),
+    forgetMapping: ({ title, sourceSeason, sourceKind }: ReleaseMapping) => request<{ ok: boolean }>('DELETE', '/link/mappings', { title, sourceSeason, sourceKind }),
+
     // Linked sources (reliable detection based on actual file paths)
     getLinkedSources: () => request<Record<string, { id: number; mediaType: string; showName: string; season?: number }>>('GET', '/link/linked-sources'),
 
@@ -69,6 +74,12 @@ export function useApi() {
 
     // History
     getHistory: (limit = 50) => request<HistoryEntry[]>('GET', `/history?limit=${limit}`),
+
+    historyBatches: (limit: number) => request<HistoryEntry[]>('GET', `/history/batches?limit=${limit}`),
+    batchFiles: (id: string) => request<HistoryFile[]>('GET', `/history/batches/${encodeURIComponent(id)}`),
+    undoBatch: (id: string, fileIds: number[]) =>
+      request<LinkResult>('POST', `/history/batches/${encodeURIComponent(id)}/undo`, { fileIds }),
+    health: () => request<HealthReport>('GET', '/library/health'),
 
     // Settings
     getSettings: () => request<Settings>('GET', '/settings'),

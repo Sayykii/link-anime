@@ -1,317 +1,93 @@
 <script setup lang="ts">
-import { onMounted, ref, computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { History, Loader2, RefreshCw, Search, X } from 'lucide-vue-next'
 import { useApi } from '@/composables/useApi'
 import { usePersistedRef } from '@/composables/usePersistedRef'
-import { formatSize } from '@/lib/utils'
-import type { HistoryEntry, UnlinkPreview } from '@/lib/types'
-import { Card, CardContent } from '@/components/ui/card'
+import { groupHistory } from '@/lib/history'
+import type { HistoryEntry } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Badge } from '@/components/ui/badge'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import { toast } from 'vue-sonner'
-import { Undo2, RefreshCw, Clock, Loader2, Search, X, History as HistoryIcon } from 'lucide-vue-next'
 import EmptyState from '@/components/EmptyState.vue'
-import FileSafetyWarning from '@/components/FileSafetyWarning.vue'
+import HistoryGroup from '@/components/history/HistoryGroup.vue'
+import HealthDialog from '@/components/history/HealthDialog.vue'
 
-const api = useApi()
 const router = useRouter()
-const history = ref<HistoryEntry[]>([])
+const api = useApi()
+const entries = ref<HistoryEntry[]>([])
 const loading = ref(false)
-const searchQuery = ref('')
-const typeFilter = usePersistedRef('history:type', 'all')
-const sortOrder = usePersistedRef('history:sort', 'newest')
-
-const filteredHistory = computed(() => {
-  let items = history.value
-  if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase()
-    items = items.filter(e => e.showName.toLowerCase().includes(q) || e.source.toLowerCase().includes(q))
-  }
-  if (typeFilter.value !== 'all') {
-    items = items.filter(e => e.mediaType === typeFilter.value)
-  }
-  const sorted = [...items]
-  if (sortOrder.value === 'oldest') {
-    sorted.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
-  } else {
-    sorted.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-  }
-  return sorted
+const failed = ref(false)
+const search = ref('')
+const type = usePersistedRef('history:type', 'all')
+const order = usePersistedRef('history:sort', 'newest')
+const limit = ref(50)
+const version = ref(0)
+const batches = computed(() => groupHistory(entries.value))
+const visible = computed(() => {
+  const q = search.value.toLowerCase().trim()
+  // Keep the entire batch visible even if only one of its rows matches.
+  const result = batches.value.filter(group => group.entries.some(row =>
+    (type.value === 'all' || row.mediaType === type.value)
+    && [row.showName, row.source, row.destPath].some(value => value.toLowerCase().includes(q))
+  ))
+  return order.value === 'oldest' ? result.reverse() : result
 })
 
-// Undo safety state
-const undoDialogOpen = ref(false)
-const undoPreview = ref<UnlinkPreview | null>(null)
-const undoEntry = ref<HistoryEntry | null>(null)
-const undoLoading = ref(false)
-const undoExecuting = ref(false)
-
-onMounted(() => loadHistory())
-
-async function loadHistory() {
+let request = 0
+async function load(refreshDetails = false) {
+  const current = ++request
   loading.value = true
+  failed.value = false
   try {
-    history.value = await api.getHistory(100)
-  } catch (e: unknown) {
-    toast.error(e instanceof Error ? e.message : 'Failed to load history')
+    const records = await api.historyBatches(limit.value)
+    if (current !== request) return
+    entries.value = records
+    if (refreshDetails) version.value++
+  } catch {
+    if (current === request) failed.value = true
   } finally {
-    loading.value = false
+    if (current === request) loading.value = false
   }
 }
-
-async function openUndoDialog() {
-  undoPreview.value = null
-  undoEntry.value = null
-  undoLoading.value = true
-  undoDialogOpen.value = true
-
-  try {
-    const { preview, entry } = await api.undoPreview()
-    undoPreview.value = preview
-    undoEntry.value = entry
-  } catch (err: any) {
-    toast.error('Failed to check undo safety', { description: err.message })
-    undoDialogOpen.value = false
-  } finally {
-    undoLoading.value = false
-  }
-}
-
-const hasUnsafeFiles = computed(() => {
-  return undoPreview.value && undoPreview.value.unsafeFiles && undoPreview.value.unsafeFiles.length > 0
-})
-
-async function handleUndo(force: boolean) {
-  undoExecuting.value = true
-  try {
-    const { result, entry } = await api.undo(force)
-    const removed = result.linked
-    const skipped = result.skipped
-
-    if (removed > 0) {
-      toast.success(`Undid: ${entry.showName}`, {
-        description: `Removed ${removed} file${removed !== 1 ? 's' : ''}${skipped > 0 ? `, skipped ${skipped} unsafe` : ''}`,
-      })
-    } else if (skipped > 0) {
-      toast.warning('No files removed', {
-        description: `${skipped} file${skipped !== 1 ? 's' : ''} skipped (only copy, no source)`,
-      })
-    } else {
-      toast.success(`Undid: ${entry.showName}`, { description: 'History entry removed (files already gone)' })
-    }
-
-    undoDialogOpen.value = false
-    await loadHistory()
-  } catch (e: unknown) {
-    toast.error(e instanceof Error ? e.message : 'Undo failed')
-  } finally {
-    undoExecuting.value = false
-  }
-}
-
-function formatDate(ts: string): string {
-  return new Date(ts).toLocaleString()
-}
-
-
+onMounted(() => load())
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div class="flex items-center justify-between">
+  <div class="mx-auto max-w-6xl space-y-5">
+    <header class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-3xl font-bold">History</h1>
-        <p class="text-muted-foreground">Recent link operations</p>
+        <h1 class="text-3xl">History</h1>
+        <p class="mt-1 text-sm text-muted-foreground">Expand a batch to inspect its files or undo individual links.</p>
       </div>
       <div class="flex gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          class="gap-2"
-          :disabled="!history.length"
-          @click="openUndoDialog"
-        >
-          <Undo2 class="h-4 w-4" />
-          Undo Last
-        </Button>
-
-        <Button variant="outline" size="sm" @click="loadHistory" class="gap-2">
-          <RefreshCw class="h-4 w-4" />
-          Refresh
-        </Button>
+        <HealthDialog />
+        <Button size="sm" variant="outline" :disabled="loading" @click="load(true)"><RefreshCw :class="{ 'animate-spin': loading }" /> Refresh</Button>
       </div>
+    </header>
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="relative min-w-44 flex-1 basis-full sm:max-w-md sm:basis-0">
+        <Search class="absolute top-2.5 left-3 size-4 text-muted-foreground" />
+        <Input v-model="search" aria-label="Search history" placeholder="Search title, source or folder…" class="px-9" />
+        <button v-if="search" class="absolute top-0 right-0 p-2.5" aria-label="Clear search" @click="search = ''"><X class="size-4" /></button>
+      </div>
+      <select v-model="type" class="filter-select" aria-label="Media type">
+        <option value="all">All types</option><option value="series">Shows</option><option value="movie">Movies</option>
+      </select>
+      <select v-model="order" class="filter-select" aria-label="Sort history">
+        <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+      </select>
+      <span class="text-xs text-muted-foreground sm:ml-auto" role="status">{{ visible.length }} batch{{ visible.length === 1 ? '' : 'es' }}</span>
     </div>
 
-    <!-- Undo confirmation dialog with safety check -->
-    <AlertDialog v-model:open="undoDialogOpen">
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Undo Last Link?</AlertDialogTitle>
-          <AlertDialogDescription v-if="undoLoading" class="flex items-center gap-2">
-            <Loader2 class="h-4 w-4 animate-spin" />
-            Checking file safety...
-          </AlertDialogDescription>
-          <AlertDialogDescription v-else-if="undoPreview && undoEntry" as="div">
-            <p class="mb-3">
-              Undo link for "<strong>{{ undoEntry.showName }}</strong>":
-            </p>
-            <FileSafetyWarning :preview="undoPreview" :show-zero-note="true" />
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter v-if="!undoLoading && undoPreview">
-          <AlertDialogCancel :disabled="undoExecuting">Cancel</AlertDialogCancel>
-          <!-- If there are unsafe files, show two options -->
-          <template v-if="hasUnsafeFiles">
-            <Button
-              v-if="undoPreview!.safeFiles && undoPreview!.safeFiles.length > 0"
-              variant="outline"
-              @click="handleUndo(false)"
-              :disabled="undoExecuting"
-              class="gap-2"
-            >
-              <Loader2 v-if="undoExecuting" class="h-4 w-4 animate-spin" />
-              Remove safe only
-            </Button>
-            <AlertDialogAction
-              @click.prevent="handleUndo(true)"
-              :disabled="undoExecuting"
-              class="bg-destructive text-destructive-foreground hover:bg-destructive/90 gap-2"
-            >
-              <Loader2 v-if="undoExecuting" class="h-4 w-4 animate-spin" />
-              Remove all
-            </AlertDialogAction>
-          </template>
-          <!-- All files are safe or all gone -->
-          <AlertDialogAction
-            v-else
-            @click.prevent="handleUndo(false)"
-            :disabled="undoExecuting"
-            class="gap-2"
-          >
-            <Loader2 v-if="undoExecuting" class="h-4 w-4 animate-spin" />
-            {{ undoPreview.totalFiles === 0 ? 'Remove entry' : 'Undo' }}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-
-    <!-- Filter bar -->
-    <div class="sticky-filter flex flex-col sm:flex-row sm:items-center gap-3">
-      <div class="relative flex-1 max-w-sm">
-        <Search class="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-        <Input v-model="searchQuery" placeholder="Search history..." class="pl-9 h-9" />
-        <button
-          v-if="searchQuery"
-          class="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground"
-          @click="searchQuery = ''"
-        >
-          <X class="h-4 w-4" />
-        </button>
-      </div>
-      <div class="flex rounded-md border">
-        <Button
-          v-for="opt in [{ value: 'all', label: 'All' }, { value: 'series', label: 'Shows' }, { value: 'movie', label: 'Movies' }]"
-          :key="opt.value"
-          :variant="typeFilter === opt.value ? 'default' : 'ghost'"
-          size="sm"
-          class="rounded-none first:rounded-l-md last:rounded-r-md h-8 px-3 text-xs"
-          @click="typeFilter = opt.value"
-        >
-          {{ opt.label }}
-        </Button>
-      </div>
-      <div class="flex rounded-md border">
-        <Button
-          v-for="opt in [{ value: 'newest', label: 'Newest' }, { value: 'oldest', label: 'Oldest' }]"
-          :key="opt.value"
-          :variant="sortOrder === opt.value ? 'default' : 'ghost'"
-          size="sm"
-          class="rounded-none first:rounded-l-md last:rounded-r-md h-8 px-3 text-xs"
-          @click="sortOrder = opt.value"
-        >
-          {{ opt.label }}
-        </Button>
-      </div>
+    <p v-if="failed" class="text-sm text-destructive" role="alert">Couldn’t load history. <button class="underline" @click="load(true)">Retry</button></p>
+    <Loader2 v-if="loading && !entries.length" class="mx-auto animate-spin" aria-label="Loading history" />
+    <div v-else-if="visible.length" class="divide-y rounded-xl border bg-card">
+      <HistoryGroup v-for="batch in visible" :key="batch.id + ':' + version" :batch="batch" @refresh="load()" />
     </div>
-
-    <Card glass>
-      <CardContent class="p-0">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Date</TableHead>
-              <TableHead>Type</TableHead>
-              <TableHead>Name</TableHead>
-              <TableHead>Season</TableHead>
-              <TableHead>Files</TableHead>
-              <TableHead>Size</TableHead>
-              <TableHead>Source</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow v-for="entry in filteredHistory" :key="entry.id">
-              <TableCell class="whitespace-nowrap text-sm">
-                <div class="flex items-center gap-1">
-                  <Clock class="h-3 w-3 text-muted-foreground" />
-                  {{ formatDate(entry.timestamp) }}
-                </div>
-              </TableCell>
-              <TableCell>
-                <Badge variant="outline" class="capitalize">{{ entry.mediaType }}</Badge>
-              </TableCell>
-              <TableCell class="font-medium">{{ entry.showName }}</TableCell>
-              <TableCell>
-                <span v-if="entry.season !== undefined && entry.season !== null">S{{ entry.season }}</span>
-                <span v-else class="text-muted-foreground">-</span>
-              </TableCell>
-              <TableCell>{{ entry.fileCount }}</TableCell>
-              <TableCell class="whitespace-nowrap">{{ formatSize(entry.totalSize) }}</TableCell>
-              <TableCell class="max-w-48 truncate text-sm text-muted-foreground">{{ entry.source }}</TableCell>
-            </TableRow>
-            <TableRow v-if="!filteredHistory.length && !loading && !searchQuery && typeFilter === 'all'">
-              <TableCell colspan="7">
-                <EmptyState
-                  :icon="HistoryIcon"
-                  heading="No link history yet"
-                  description="Your link operations will appear here"
-                  action-label="Link New Content"
-                  @action="router.push('/link')"
-                />
-              </TableCell>
-            </TableRow>
-            <TableRow v-if="!filteredHistory.length && (searchQuery || typeFilter !== 'all')">
-              <TableCell colspan="7">
-                <EmptyState
-                  :icon="Search"
-                  heading="No matching entries"
-                  action-label="Clear filters"
-                  action-variant="outline"
-                  @action="searchQuery = ''; typeFilter = 'all'"
-                />
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
+    <EmptyState v-else-if="!failed && !entries.length" :icon="History" heading="No links yet" action-label="Link files" @action="router.push('/link')" />
+    <EmptyState v-else-if="!failed" :icon="Search" heading="No matching batches" action-label="Clear filters" @action="type = 'all'; search = ''" />
+    <div v-if="batches.length >= limit" class="text-center">
+      <Button variant="outline" :disabled="loading" @click="limit += 50; load()">Load older batches</Button>
+    </div>
   </div>
 </template>

@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import EmptyState from '@/components/EmptyState.vue'
+import HealthDialog from '@/components/history/HealthDialog.vue'
 import FolderPanel from '@/components/library/FolderPanel.vue'
 
 const router = useRouter()
@@ -113,11 +114,14 @@ onMounted(async () => {
 
 <template>
   <div ref="page" class="mx-auto max-w-[1600px] space-y-5">
-    <header class="flex items-center justify-between gap-2">
+    <header class="flex flex-wrap items-center justify-between gap-2">
       <h1 class="text-3xl">Library</h1>
-      <Button variant="outline" size="sm" :disabled="library.loading || library.matching" @click="library.load(true)">
-        <RefreshCw :class="{ 'animate-spin': library.loading || library.matching }" /> Refresh
-      </Button>
+      <div class="flex gap-2">
+        <HealthDialog />
+        <Button variant="outline" size="sm" :disabled="library.loading || library.matching" @click="library.load(true)">
+          <RefreshCw :class="{ 'animate-spin': library.loading || library.matching }" /> Refresh
+        </Button>
+      </div>
     </header>
     <div class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">

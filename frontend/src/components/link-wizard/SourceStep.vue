@@ -30,8 +30,8 @@ defineEmits<{
   <Card glass>
     <CardHeader class="flex flex-row flex-wrap items-center justify-between gap-3">
       <div>
-        <CardTitle>Select Source</CardTitle>
-        <CardDescription>Choose downloads to link into your library</CardDescription>
+        <CardTitle>Select downloads</CardTitle>
+        <CardDescription>Open one release or use the checkboxes to review several together.</CardDescription>
       </div>
       <Button
         v-if="selectedSources.size > 0"
@@ -39,7 +39,7 @@ defineEmits<{
         class="gap-2 shrink-0"
       >
         <Link class="h-4 w-4" />
-        Link {{ selectedSources.size }} selected
+        Review {{ selectedSources.size }} selected
       </Button>
     </CardHeader>
     <CardContent>
@@ -51,8 +51,8 @@ defineEmits<{
         No downloads found in the download directory
       </div>
       <template v-else>
-        <div class="flex items-center gap-2 mb-3">
-          <div v-if="downloads.length > 5" class="relative flex-1">
+        <div class="flex flex-wrap items-center gap-2 mb-3">
+          <div class="relative min-w-36 flex-1">
             <Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input :model-value="sourceFilter" @update:model-value="$emit('update:sourceFilter', String($event))" placeholder="Filter downloads..." class="pl-9 h-9" />
             <button
@@ -122,6 +122,9 @@ defineEmits<{
           </div>
         </div>
       </template>
+      <div v-if="selectedSources.size && filteredSources.length > 6" class="sticky bottom-2 mt-3 flex justify-end">
+        <Button class="shadow-lg" @click="$emit('start-linking')"><Link /> Review {{ selectedSources.size }} selected</Button>
+      </div>
     </CardContent>
   </Card>
 </template>

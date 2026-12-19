@@ -1,4 +1,4 @@
-import type { DownloadItem, Show } from '@/lib/types'
+import type { DownloadItem, Show, ReleaseMapping, LinkRequest } from '@/lib/types'
 
 /**
  * One source in a link batch, together with the destination the user has
@@ -9,8 +9,9 @@ export interface BatchRow {
   type: 'series' | 'movie'
   name: string
   season: number
-  /** Shoko series id, when the name was chosen from the existing-show list. */
-  selectedShowId?: number
+  match?: 'Saved' | 'Library' | 'Filename' | 'Manual' | 'Ambiguous'
+  remember?: boolean
+  seasonMap?: Record<number, number>
   /** Parser output, kept so "use detected values" can restore it. */
   detectedType: 'series' | 'movie'
   detectedName: string
@@ -44,14 +45,6 @@ export function rowDestination(row: BatchRow, mediaDir: string, moviesDir: strin
   return matches.find(season => season.path === defaultPath)?.path ?? matches[0]?.path ?? defaultPath
 }
 
-/** Human label for the season cell: a number, or a detected range. */
-export function seasonLabel(row: BatchRow): string {
-  if (!row.multiSeasons.length) return String(row.season)
-  const min = Math.min(...row.multiSeasons)
-  const max = Math.max(...row.multiSeasons)
-  return min === max ? `S${min}` : `S${min}\u2013S${max}`
-}
-
 export function rowStatus(row: BatchRow): BatchRowStatus {
   if (!row.name.trim()) return 'needs-name'
   if (row.source.linked) return row.source.linkedCount < row.source.videoCount ? 'partial' : 'already-linked'
@@ -59,12 +52,64 @@ export function rowStatus(row: BatchRow): BatchRowStatus {
   return 'ready'
 }
 
-export function rowStatusLabel(status: BatchRowStatus): string {
-  switch (status) {
-    case 'needs-name': return 'Needs a name'
-    case 'multi-season': return 'Season pack'
-    case 'partial': return 'Partial'
-    case 'already-linked': return 'Already linked'
-    default: return 'Ready'
+function normalize(value: string) {
+  return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+function withoutYear(name: string) {
+  return name.replace(/\s*\((?:19|20)\d{2}\)$/, '')
+}
+
+function releaseKind(item: DownloadItem) {
+  return item.seasons.length ? 'pack' : inferType(item, item.parsed.season, item.parsed.isEpisode)
+}
+
+export function sameRelease(a: DownloadItem, b: DownloadItem) {
+  return releaseKind(a) === releaseKind(b) && a.parsed.name.toLowerCase() === b.parsed.name.toLowerCase() && a.parsed.season === b.parsed.season
+}
+
+export function mappingFor(source: DownloadItem, saved: ReleaseMapping[]) {
+  return saved.find(m => m.sourceKind === releaseKind(source) && m.title === source.parsed.name.toLowerCase() && m.sourceSeason === (source.parsed.season ?? -1))
+}
+
+export function suggestDestination(source: DownloadItem, shows: Show[], movies: string[], saved: ReleaseMapping[]): BatchRow {
+  const { name, season, isEpisode } = source.parsed
+  const type = inferType(source, season, isEpisode)
+  const row: BatchRow = {
+    source, type, name: name || source.name, season: season ?? 1, multiSeasons: source.seasons,
+    detectedType: type, detectedName: name || source.name, detectedSeason: season, match: 'Filename',
+  }
+  const remembered = mappingFor(source, saved)
+  if (remembered) {
+    return { ...row, type: remembered.type, name: remembered.name, season: remembered.season,
+      seasonMap: { ...remembered.seasonMap }, match: 'Saved' }
+  }
+
+  // Never pick a sequel by a partial title. Prefer an exact folder name,
+  // then punctuation variants, then an unambiguous year-qualified title.
+  const key = normalize(name)
+  if (!key) return row
+  const titles = type === 'series' ? shows.map(s => s.name) : movies
+  let matches = titles.filter(title => title === name)
+  if (!matches.length) matches = titles.filter(title => normalize(title) === key)
+  if (!matches.length && withoutYear(name) === name) matches = titles.filter(title => normalize(withoutYear(title)) === key)
+  if (matches.length > 1) return { ...row, match: 'Ambiguous' }
+  if (!matches.length) return row
+
+  row.name = matches[0]!
+  row.match = 'Library'
+  if (type === 'series' && season == null && !source.seasons.length) {
+    const seasons = shows.find(s => s.name === row.name)?.seasons.filter(s => s.number > 0) ?? []
+    if (seasons.length === 1) row.season = seasons[0]!.number
+  }
+  return row
+}
+
+export function requestFor(row: BatchRow): LinkRequest {
+  const pack = row.type === 'series' && row.multiSeasons.length > 0
+  return {
+    source: row.source.name, name: row.name, type: row.type, dryRun: false,
+    season: row.type === 'series' && !pack ? row.season : 0,
+    seasonMap: pack ? row.seasonMap : undefined, remember: !!row.remember,
   }
 }
