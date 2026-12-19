@@ -92,6 +92,7 @@ export interface Settings {
   qbitPass: string
   qbitCategory: string
   shokoUrl: string
+  shokoWebUrl?: string
   shokoApiKey: string
   notifyUrl: string
   downloadDir: string
@@ -215,7 +216,32 @@ export interface ShokoSizes {
   Missing: { Episodes: number; Specials: number }
 }
 
+export interface AnimeTitle {
+  Name: string
+  Language: string
+  Type: string
+  Default: boolean
+  Preferred: boolean
+}
+
+export interface SeriesExtras {
+  studios: string[]
+  firstAirSeason?: string
+  sourceMaterial?: string
+  related: { ID: number; ShokoID?: number; Title: string; Relation: string; Type: string; Poster?: ShokoImage }[]
+  unavailable?: string[]
+  webUrl?: string
+}
+
+export interface SeasonEpisode {
+  ShowID: number
+  SeasonNumber: number
+  EpisodeNumber: number
+  IsHidden?: boolean
+}
+
 export interface ShokoAniDB {
+  Titles?: AnimeTitle[]
   ID: number
   ShokoID?: number
   Type: string
@@ -238,10 +264,12 @@ export interface ShokoSeries {
   AirsOn?: string[]
   Created: string
   Updated: string
+  TMDB?: { Shows?: { Genres?: string[] }[]; Movies?: { Genres?: string[] }[] }
   AniDB?: ShokoAniDB
 }
 
 export interface ShokoEpisode {
+  TMDB?: { Episodes?: SeasonEpisode[] }
   Name: string
   IDs: { ID: number; ParentSeries: number; AniDB: number }
   Images: { Posters?: ShokoImage[]; Backdrops?: ShokoImage[]; Banners?: ShokoImage[]; Logos?: ShokoImage[]; Discs?: ShokoImage[] }
@@ -305,6 +333,7 @@ export interface ShokoDashboard {
 }
 
 export interface SeriesSummary {
+  aliases?: string[]
   id: number
   name: string
   title?: string
@@ -436,6 +465,7 @@ export interface Activity {
 }
 
 export interface Gap {
+  placements?: SeasonEpisode[]
   id: number
   series: number
   title: string
@@ -444,6 +474,13 @@ export interface Gap {
 }
 
 export interface ShokoReview {
+  linkId?: number
+  linkStatus?: FileState | 'untracked'
+  source?: string
+  size?: number
+  expectedId?: number
+  filenameSeason?: number
+  seasonConfirmed?: boolean
   id: number
   path: string
   batch?: string

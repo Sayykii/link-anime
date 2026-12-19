@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"link-anime/internal/database"
 	"link-anime/internal/models"
+	"link-anime/internal/scanner"
 	"link-anime/internal/shoko"
 )
 
@@ -39,40 +41,76 @@ func (s *Server) handleGaps(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) review(c *shoko.Client, refresh bool) ([]shoko.FileReview, error) {
+	return s.fileReviews(c, refresh, false)
+}
+
+func (s *Server) handleInspection(w http.ResponseWriter, r *http.Request) {
+	c := s.shokoClient(w)
+	if c == nil {
+		return
+	}
+	list, err := s.fileReviews(c, r.URL.Query().Get("refresh") == "true", true)
+	if err != nil {
+		jsonError(w, err.Error(), 502)
+		return
+	}
+	jsonOK(w, list)
+}
+
+func (s *Server) fileReviews(c *shoko.Client, refresh, inspect bool) ([]shoko.FileReview, error) {
 	roots := s.linkRoots()
 	overrides, err := database.FolderMatches(c.ServerURL())
 	if err != nil {
 		return nil, err
 	}
-	rows, err := database.DB.Query(`SELECT f.file_path,h.batch_id,h.media_type,h.timestamp>=datetime('now','-15 minutes') FROM current_links f
- JOIN history h ON f.history_id=h.id ORDER BY f.id DESC`)
+	tracked, err := roots.TrackedFiles()
 	if err != nil {
 		return nil, err
 	}
-	var links []shoko.LocalLink
-	for rows.Next() {
-		var path, batch, kind string
-		var recent bool
-		if err := rows.Scan(&path, &batch, &kind, &recent); err != nil {
-			rows.Close()
-			return nil, err
-		}
-
-		root := roots.Shows
-		if kind == "movie" {
-			root = roots.Movies
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil || !filepath.IsLocal(relative) {
-			continue
+	links := make([]shoko.LocalLink, 0, len(tracked))
+	seen := map[string]bool{}
+	add := func(root string, l shoko.LocalLink) {
+		relative, err := filepath.Rel(root, l.Path)
+		if err != nil || !filepath.IsLocal(relative) || seen[l.Path] {
+			return
 		}
 		folder, _, _ := strings.Cut(relative, string(os.PathSeparator))
-		links = append(links, shoko.LocalLink{Path: path, Relative: relative, Folder: filepath.Join(root, folder), Batch: batch, Size: -1, Recent: recent})
+		l.Relative, l.Folder, l.Size = relative, filepath.Join(root, folder), -1
+		links = append(links, l)
+		seen[l.Path] = true
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	for _, f := range tracked {
+		root := roots.Shows
+		if f.MediaType == "movie" {
+			root = roots.Movies
+		}
+		add(root, shoko.LocalLink{
+			Path: f.FilePath, Batch: f.BatchID, Recent: f.Recent, LinkID: f.ID,
+			Source: f.SourcePath, LinkStatus: f.Status, FilenameSeason: f.FilenameSeason,
+		})
 	}
-	// Release SQLite before touching mounted storage or Shoko.
+	// Compare unmanaged files by full library-relative path and byte size
+	// too. Never infer a download or give these files local repair rights.
+	if inspect {
+		for _, root := range []string{roots.Shows, roots.Movies} {
+			if root == "" {
+				continue
+			}
+			err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if d.Type().IsRegular() && scanner.IsVideo(d.Name()) && !strings.HasPrefix(d.Name(), ".") {
+					add(root, shoko.LocalLink{Path: path, LinkStatus: "untracked"})
+				}
+				return nil
+			})
+			if err != nil && !os.IsNotExist(err) {
+				return nil, err
+			}
+		}
+	}
+	// Only use a regular file inside the configured library as size evidence.
 	for i, l := range links {
 		if !roots.LibraryPath(l.Path) {
 			continue
@@ -80,6 +118,9 @@ func (s *Server) review(c *shoko.Client, refresh bool) ([]shoko.FileReview, erro
 		if info, err := os.Lstat(l.Path); err == nil && info.Mode().IsRegular() {
 			links[i].Size = info.Size()
 		}
+	}
+	if inspect {
+		return c.Inspection(links, overrides, refresh)
 	}
 	return c.Review(links, overrides, refresh)
 }

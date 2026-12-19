@@ -69,7 +69,7 @@ export function findings(report: HealthReport | undefined, reviews: ShokoReview[
     const shoko = byPath.get(file.filePath)
     const labels: string[] = []
     if (file.status !== 'linked') labels.push(file.otherLinks?.length ? 'Linked elsewhere' : fileLabels[file.status])
-    if (file.filenameSeason != null) labels.push('Check season')
+    if (file.filenameSeason != null && !shoko?.seasonConfirmed) labels.push('Check season')
     if (shoko && (shoko.status !== 'missing-local' || file.status === 'linked')) labels.push(...shokoIssues(shoko))
     return { path: file.filePath, file, shoko, labels, actions: actions(file), note: evidence(file) }
   })

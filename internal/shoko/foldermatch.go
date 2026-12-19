@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+
+	"link-anime/internal/scanner"
 )
 
 // SeriesFolderMap maps library folder names to Shoko series IDs.
@@ -81,13 +84,22 @@ func (c *Client) fileIndex(refresh bool) (SeriesFolderMap, []shokoFile, error) {
 		for _, file := range files.List {
 			for _, location := range file.Locations {
 				relative := strings.TrimLeft(strings.ReplaceAll(location.RelativePath, "\\", "/"), "/")
-				folder, _, ok := strings.Cut(relative, "/")
-				if !ok || folder == "" {
+				parts := strings.Split(relative, "/")
+				if len(parts) < 2 {
 					continue
+				}
+				folder := parts[len(parts)-2]
+				season := ""
+				if len(parts) >= 3 && scanner.LibrarySeasonNumber(folder) >= 0 {
+					folder = parts[len(parts)-3]
+					season = folder + "/" + parts[len(parts)-2]
 				}
 				for _, xref := range file.SeriesIDs {
 					if id := xref.SeriesID.ID; id != nil && *id > 0 {
 						addMatch(result, folder, *id)
+						if season != "" {
+							addMatch(result, season, *id)
+						}
 					}
 				}
 			}
@@ -109,18 +121,19 @@ func (c *Client) fileIndex(refresh bool) (SeriesFolderMap, []shokoFile, error) {
 // SeriesSummary is the browse index. Keep full descriptions, image collections
 // and other detail-only data out of both the cache and the library response.
 type SeriesSummary struct {
-	ID        int     `json:"id"`
-	Name      string  `json:"name"`
-	Title     string  `json:"title,omitempty"`
-	Type      string  `json:"type,omitempty"`
-	AirDate   *string `json:"airDate,omitempty"`
-	EndDate   *string `json:"endDate,omitempty"`
-	PosterURL string  `json:"posterUrl,omitempty"`
-	Local     int     `json:"local"`
-	Total     int     `json:"total"`
-	Missing   int     `json:"missing"`
-	Watched   int     `json:"watched"`
-	Rating    float64 `json:"rating,omitempty"`
+	Aliases   []string `json:"aliases,omitempty"`
+	ID        int      `json:"id"`
+	Name      string   `json:"name"`
+	Title     string   `json:"title,omitempty"`
+	Type      string   `json:"type,omitempty"`
+	AirDate   *string  `json:"airDate,omitempty"`
+	EndDate   *string  `json:"endDate,omitempty"`
+	PosterURL string   `json:"posterUrl,omitempty"`
+	Local     int      `json:"local"`
+	Total     int      `json:"total"`
+	Missing   int      `json:"missing"`
+	Watched   int      `json:"watched"`
+	Rating    float64  `json:"rating,omitempty"`
 }
 
 func summarize(series *ShokoSeries) SeriesSummary {
@@ -131,6 +144,14 @@ func summarize(series *ShokoSeries) SeriesSummary {
 	}
 	if a := series.AniDB; a != nil {
 		s.Title, s.Type, s.AirDate, s.EndDate = a.Title, a.Type, a.AirDate, a.EndDate
+		for _, title := range a.Titles {
+			switch strings.ToLower(title.Language) {
+			case "en", "eng", "ja", "jpn", "x-jat", "romaji":
+				if title.Name != "" && title.Name != s.Name && title.Name != s.Title && !slices.Contains(s.Aliases, title.Name) {
+					s.Aliases = append(s.Aliases, title.Name)
+				}
+			}
+		}
 		if a.Rating != nil && a.Rating.MaxValue > 0 {
 			s.Rating = a.Rating.Value * 10 / a.Rating.MaxValue
 		}
@@ -201,11 +222,23 @@ func MatchFolders(paths []string, catalog []SeriesSummary, files SeriesFolderMap
 		}
 	}
 	result := make(map[string]FolderMapping)
+	folders := map[string]bool{}
+	for _, path := range paths {
+		folders[path] = true
+	}
 	for _, path := range paths {
 		name := filepath.Base(path)
 		source := "manual"
 		id, ok := overrides[path]
-		if !ok {
+		if !ok && folders[filepath.Dir(path)] {
+			// A saved parent applies to all seasons without their own
+			// explicit choice. Inheritance is resolved by the caller.
+			if _, parentManual := overrides[filepath.Dir(path)]; parentManual {
+				continue
+			}
+			source = "files"
+			id = files[filepath.Base(filepath.Dir(path))+"/"+name]
+		} else if !ok {
 			source = "files"
 			id, ok = files[name]
 			if !ok {

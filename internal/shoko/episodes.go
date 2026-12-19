@@ -46,11 +46,12 @@ func (c *Client) ImportStatus() (ImportState, error) {
 }
 
 type Gap struct {
-	ID     int     `json:"id"`
-	Series int     `json:"series"`
-	Title  string  `json:"title"`
-	Number int     `json:"number"`
-	Date   *string `json:"date"`
+	Placements []SeasonEpisode `json:"placements,omitempty"`
+	ID         int             `json:"id"`
+	Series     int             `json:"series"`
+	Title      string          `json:"title"`
+	Number     int             `json:"number"`
+	Date       *string         `json:"date"`
 }
 
 // Shoko distinguishes aired missing episodes from unaired ones. Ask for
@@ -62,7 +63,7 @@ func (c *Client) Gaps() ([]Gap, error) {
 		read := 0
 		for page := 1; ; page++ {
 			var data listResult[ShokoEpisode]
-			path := fmt.Sprintf("/api/v3/Episode?type=Episode&includeDataFrom=AniDB&%s&pageSize=500&page=%d", filters, page)
+			path := fmt.Sprintf("/api/v3/Episode?type=Episode&includeDataFrom=AniDB,TMDB&%s&pageSize=500&page=%d", filters, page)
 			if err := c.request("GET", path, nil, &data); err != nil {
 				return nil, err
 			}
@@ -75,7 +76,11 @@ func (c *Client) Gaps() ([]Gap, error) {
 				if title == "" {
 					title = e.AniDB.Title
 				}
-				gaps = append(gaps, Gap{e.IDs.ID, e.IDs.ParentSeries, title, e.AniDB.Number, e.AniDB.AirDate})
+				gap := Gap{ID: e.IDs.ID, Series: e.IDs.ParentSeries, Title: title, Number: e.AniDB.Number, Date: e.AniDB.AirDate}
+				if e.TMDB != nil {
+					gap.Placements = e.TMDB.Episodes
+				}
+				gaps = append(gaps, gap)
 			}
 			read += len(data.List)
 			if read >= data.Total {

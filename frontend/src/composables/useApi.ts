@@ -1,4 +1,4 @@
-import type { Decision, Activity, Gap, ShokoReview, ImportState, LinkBatch, HistoryFile, HealthReport, RepairRequest, RepairPlan, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
+import type { SeriesExtras, Decision, Activity, Gap, ShokoReview, ImportState, LinkBatch, HistoryFile, HealthReport, RepairRequest, RepairPlan, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
 
 export class ApiError extends Error {
   status: number
@@ -109,7 +109,9 @@ export function useApi() {
     shokoSeries: (page = 1, pageSize = 50) => request<{ series: ShokoSeries[]; total: number }>('GET', `/shoko/series?page=${page}&pageSize=${pageSize}`),
     shokoSeriesSearch: (q: string) => request<ShokoSeries[]>('GET', `/shoko/series/search?q=${encodeURIComponent(q)}`),
     shokoSeriesDetail: (id: number) => request<ShokoSeries>('GET', `/shoko/series/${id}`),
-    shokoSeriesEpisodes: (id: number, includeMissing = true) => request<ShokoEpisode[]>('GET', `/shoko/series/${id}/episodes?includeMissing=${includeMissing}`),
+    seriesExtras: (id: number) => request<SeriesExtras>('GET', `/shoko/series/${id}/extras`),
+    inspection: (refresh = false) => request<ShokoReview[]>('GET', '/library/inspection?refresh=' + refresh),
+    shokoSeriesEpisodes: (id: number, includeMissing = true) => request<ShokoEpisode[]>('GET', `/shoko/series/${id}/episodes?includeMissing=${includeMissing}&allTypes=true`),
     catalog: (refresh = false) => request<SeriesSummary[]>('GET', '/shoko/catalog?refresh=' + refresh),
     folderMatches: (refresh = false) => request<{ matches: Record<string, FolderMatch>; fileLookupFailed: boolean }>('GET', '/shoko/folder-map?byPath=true&refresh=' + refresh),
     saveFolderMatch: (path: string, shokoId: number | null) => request<{ ok: boolean }>('PUT', '/shoko/folder-map', { path, shokoId }),

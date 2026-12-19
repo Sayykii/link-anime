@@ -12,7 +12,7 @@ import (
 func TestGapPagination(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if r.URL.Path != "/api/v3/Episode" || q.Get("type") != "Episode" || q.Get("includeDataFrom") != "AniDB" {
+		if r.URL.Path != "/api/v3/Episode" || q.Get("type") != "Episode" || q.Get("includeDataFrom") != "AniDB,TMDB" {
 			t.Error(r.URL)
 		}
 		switch {

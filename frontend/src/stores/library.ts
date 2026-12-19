@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { ApiError, useApi } from '@/composables/useApi'
-import type { Show, Movie, FolderMatch, SeriesSummary } from '@/lib/types'
+import { collectionIndex } from '@/lib/collection'
+import type { Show, Movie, FolderMatch, SeriesSummary, ShokoReview } from '@/lib/types'
 
 export const useLibraryStore = defineStore('library', () => {
   const api = useApi()
@@ -16,8 +17,40 @@ export const useLibraryStore = defineStore('library', () => {
   const loading = ref(false)
   const matching = ref(false)
   const folders = computed(() => [...shows.value, ...movies.value])
+  const files = shallowRef<ShokoReview[]>([])
+  const inspecting = ref(false)
+  const inspected = ref(false)
+  const inspectionError = ref('')
+  const index = computed(() => collectionIndex(folders.value, matches.value, files.value))
   const browse = ref<{ query: string; filter: string; scroll: number; limit: number }>()
   let revision = 0
+  let fileRevision = 0
+
+  // Keep the poster shelf independent of a potentially slow disk check.
+  async function inspect(refresh = false) {
+    const current = ++fileRevision
+    inspecting.value = true
+    inspectionError.value = ''
+    try {
+      const result = await api.inspection(refresh)
+      if (current === fileRevision) {
+        files.value = result
+        inspected.value = true
+      }
+    } catch (e) {
+      if (current !== fileRevision) return
+      files.value = []
+      inspected.value = false
+      inspectionError.value = e instanceof Error ? e.message : 'File inspection failed.'
+    } finally {
+      if (current === fileRevision) inspecting.value = false
+    }
+  }
+
+  async function updateFiles(refresh = false) {
+    await fetchMatches(refresh)
+    await inspect()
+  }
 
   async function fetchShows() {
     shows.value = await api.getShows() ?? []
@@ -54,6 +87,10 @@ export const useLibraryStore = defineStore('library', () => {
   async function load(refresh = false) {
     if (loading.value) return
     loading.value = true
+    fileRevision++
+    inspected.value = inspecting.value = false
+    files.value = []
+    inspectionError.value = ''
     const local = fetchLocal()
     try {
       catalog.value = await api.catalog(refresh)
@@ -72,5 +109,6 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   return { shows, movies, pendingSources, folders, catalog, matches, shoko, browse,
+    inspect, updateFiles, files, inspected, inspecting, inspectionError, index,
     localError, mappingError, loading, matching, fetchShows, fetchMovies, fetchLocal, fetchMatches, load }
 })

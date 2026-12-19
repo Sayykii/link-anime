@@ -56,3 +56,10 @@ test('separate unmanaged videos from stale paths and include Shoko-only files', 
   expect(review.map(r => r.labels)).toEqual([['Both paths missing'], ['No episode match'], ['Unreadable directory']])
   expect(review[1]!.actions).toEqual([])
 })
+
+test('a confirmed season clears only the filename warning', () => {
+  const result = findings(health({ ...file, filenameSeason: 2 }), [
+    { ...match, seasonConfirmed: true, duplicates: ['/media/other.mkv'] },
+  ])
+  expect(result.review[0]!.labels).toEqual(['Duplicate episode'])
+})

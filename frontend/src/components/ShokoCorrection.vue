@@ -3,6 +3,9 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Loader2 } from 'lucide-vue-next'
 import type { SeriesSummary, ShokoEpisode, ShokoReview } from '@/lib/types'
+import { episodeCode, episodeTitle } from '@/lib/episodes'
+import { titleMatches } from '@/lib/collection'
+import { episodeLabel } from '@/lib/repairs'
 import { useApi } from '@/composables/useApi'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -12,7 +15,6 @@ const props = defineProps<{ file: ShokoReview }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const api = useApi()
 const catalog = ref<SeriesSummary[]>([])
-const currentLabels = ref(new Map<number, string>())
 const query = ref('')
 const series = ref(0)
 const episodes = ref<ShokoEpisode[]>([])
@@ -23,16 +25,20 @@ const error = ref('')
 const confirm = ref<'assign' | 'rescan'>()
 const options = computed(() => {
   const q = query.value.toLowerCase().trim()
-  return catalog.value.filter(s => !q || [s.title, s.name].some(v => v?.toLowerCase().includes(q)))
+  return catalog.value.filter(s => !q || titleMatches(s, q))
 })
 const title = computed(() => catalog.value.find(s => s.id === series.value)?.name)
 const chosen = computed(() => episodes.value.find(e => e.IDs.ID === episode.value))
 function label(ep: ShokoEpisode) {
-  return 'E' + (ep.AniDB?.EpisodeNumber ?? '?') + ' · ' + (ep.Name || ep.AniDB?.Title || 'Untitled') + ' (#' + ep.IDs.ID + ')'
+  const code = episodeCode(ep)
+  const absolute = code.startsWith('S') && ep.AniDB?.Type === 'Episode' ? ' (AniDB ' + ep.AniDB.EpisodeNumber + ')' : ''
+  return code + absolute + ' · ' + episodeTitle(ep) + ' (#' + ep.IDs.ID + ')'
 }
 
 watch(query, () => { series.value = 0 })
-watch(series, async id => {
+watch(series, async (id, _, cleanup) => {
+  let stale = false
+  cleanup(() => { stale = true })
   episode.value = 0
   episodes.value = []
   error.value = ''
@@ -40,16 +46,16 @@ watch(series, async id => {
   loading.value = true
   try {
     const data = await api.shokoSeriesEpisodes(id)
-    for (const ep of data) currentLabels.value.set(ep.IDs.ID, label(ep))
-    if (series.value === id) episodes.value = data
+    if (!stale) episodes.value = data.filter(ep => !ep.IsHidden)
   } catch {
-    if (series.value === id) error.value = 'Could not load episodes for this series.'
-  } finally { if (series.value === id) loading.value = false }
+    if (!stale) error.value = 'Could not load episodes for this series.'
+  } finally { if (!stale) loading.value = false }
 })
 onMounted(async () => {
   try {
     catalog.value = await api.catalog()
-    series.value = props.file.matches[0]?.series ?? catalog.value.find(s => s.name === props.file.expected)?.id ?? 0
+    const preferred = props.file.expectedId || props.file.matches[0]?.series
+    if (!query.value && preferred && catalog.value.some(s => s.id === preferred)) series.value = preferred
   } catch { error.value = 'Could not load the Shoko catalog.' }
 })
 async function submit() {
@@ -68,7 +74,7 @@ async function submit() {
 
 <template>
   <Dialog open @update:open="open => { if (!open && !busy) emit('close') }">
-    <DialogContent class="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-lg">
+    <DialogContent class="max-h-[90dvh] grid-cols-1 overflow-y-auto p-4 sm:max-w-lg sm:p-6">
       <DialogHeader>
         <DialogTitle>Review Shoko match</DialogTitle>
         <DialogDescription>Changes apply to Shoko file #{{ file.id }} in {{ file.locations }} location{{ file.locations === 1 ? '' : 's' }}. Library paths stay in place.</DialogDescription>
@@ -76,7 +82,7 @@ async function submit() {
       <code class="min-w-0 wrap-anywhere rounded-md bg-muted p-3 text-xs">{{ file.path }}</code>
       <div class="space-y-1 text-sm">
         <p v-if="!file.matches.length">No current episode match.</p>
-        <p v-for="match in file.matches" :key="match.episode" class="wrap-anywhere">Current match · {{ match.name || 'Series #' + match.series }} · {{ currentLabels.get(match.episode) || 'Shoko episode ID ' + match.episode }}</p>
+        <p v-for="match in file.matches" :key="match.episode" class="wrap-anywhere">Current match · {{ episodeLabel(match) }} (#{{ match.episode }})</p>
       </div>
       <p v-if="file.duplicates?.length" class="text-sm text-amber-700 dark:text-amber-400">Other files match this episode. Compare the releases before changing this assignment.</p>
       <template v-if="confirm">
@@ -92,6 +98,7 @@ async function submit() {
         </div>
       </template>
       <template v-else>
+        <p v-if="file.expected && file.status === 'different'" class="text-sm">Folder match · {{ file.expected }}</p>
         <p v-if="file.matches.length > 1" class="text-sm">Use Shoko’s editor for multi-episode assignments.</p>
         <div v-else class="grid min-w-0 gap-3">
           <Input v-model="query" placeholder="Find a series…" aria-label="Filter series" />
@@ -100,7 +107,7 @@ async function submit() {
             <option v-for="s in options" :key="s.id" :value="s.id">{{ s.name }} (#{{ s.id }})</option>
           </select>
           <select v-model="episode" :disabled="loading || !series" class="filter-select min-w-0 max-w-full" aria-label="Shoko episode">
-            <option :value="0">{{ loading ? 'Reading episodes…' : 'Choose a regular episode' }}</option>
+            <option :value="0">{{ loading ? 'Reading episodes…' : 'Choose an episode or special' }}</option>
             <option v-for="ep in episodes" :key="ep.IDs.ID" :value="ep.IDs.ID">{{ label(ep) }}</option>
           </select>
         </div>

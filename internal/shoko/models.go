@@ -20,6 +20,10 @@ type ShokoSeries struct {
 
 	// Included when ?includeDataFrom=AniDB
 	AniDB *ShokoAniDB `json:"AniDB,omitempty"`
+	TMDB  *struct {
+		Shows  []GenreList
+		Movies []GenreList
+	} `json:"TMDB,omitempty"`
 }
 
 // ShokoIDs contains cross-reference IDs for a series.
@@ -79,8 +83,19 @@ type ShokoMissingCounts struct {
 	Specials int `json:"Specials"`
 }
 
+type GenreList struct{ Genres []string }
+
+type Title struct {
+	Name      string
+	Language  string
+	Type      string
+	Default   bool
+	Preferred bool
+}
+
 // ShokoAniDB contains AniDB-specific metadata (the v6 AnidbAnime model).
 type ShokoAniDB struct {
+	Titles       []Title      `json:"Titles,omitempty"`
 	ID           int          `json:"ID"`
 	ShokoID      *int         `json:"ShokoID,omitempty"`
 	Type         string       `json:"Type"` // TVSeries, Movie, OVA, etc.
@@ -119,6 +134,20 @@ type ShokoEpisode struct {
 
 	// Included when ?includeDataFrom=AniDB
 	AniDB *ShokoAniDBEpisode `json:"AniDB,omitempty"`
+	TMDB  *EpisodePlacements `json:"TMDB,omitempty"`
+}
+
+type EpisodePlacements struct {
+	Episodes []SeasonEpisode
+}
+
+// One AniDB episode can have several TMDB placements. Keep all of
+// them so an ambiguous mapping never silently becomes a season number.
+type SeasonEpisode struct {
+	ShowID        int
+	SeasonNumber  int
+	EpisodeNumber int
+	IsHidden      bool
 }
 
 // ShokoEpIDs contains episode cross-reference IDs.

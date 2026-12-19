@@ -192,6 +192,7 @@ type HealthIssue struct {
 	BatchID string `json:"batchId,omitempty"`
 }
 type CheckedFile struct {
+	Recent bool `json:"-"`
 	HistoryFile
 	MediaType      string   `json:"mediaType"`
 	Name           string   `json:"name"`
@@ -212,11 +213,45 @@ type Health struct {
 func linkDestination(path, kind string) (string, int) {
 	dir := filepath.Dir(path)
 	if kind == "series" {
-		if n := scanner.SeasonNumber(filepath.Base(dir)); n >= 0 {
+		if n := scanner.LibrarySeasonNumber(filepath.Base(dir)); n >= 0 {
 			return filepath.Base(filepath.Dir(dir)), n
 		}
 	}
 	return filepath.Base(dir), -1
+}
+
+// TrackedFiles verifies recorded paths without walking Downloads. Release
+// the SQLite reader before touching the files on mounted storage.
+func (r Roots) TrackedFiles() ([]CheckedFile, error) {
+	files := []CheckedFile{}
+	rows, err := database.DB.Query(`SELECT f.id,f.history_id,f.file_path,f.source_path,f.identity,h.batch_id,h.media_type,
+    h.timestamp>=datetime('now','-15 minutes')
+ FROM current_links f JOIN history h ON h.id=f.history_id ORDER BY f.id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var f CheckedFile
+		if err := rows.Scan(&f.ID, &f.HistoryID, &f.FilePath, &f.SourcePath, &f.identity, &f.BatchID, &f.MediaType, &f.Recent); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range files {
+		f := &files[i]
+		f.Status = r.status(f.HistoryFile)
+		f.Name, f.Season = linkDestination(f.FilePath, f.MediaType)
+		if f.Season >= 0 {
+			if n, ok := scanner.FilenameSeason(filepath.Base(f.FilePath)); ok && n != f.Season {
+				f.FilenameSeason = &n
+			}
+		}
+	}
+	return files, nil
 }
 
 // CheckHealth is read-only. Report untracked videos separately because these
@@ -224,21 +259,9 @@ func linkDestination(path, kind string) (string, int) {
 func (r Roots) CheckHealth() (Health, error) {
 	report := Health{Issues: []HealthIssue{}, Files: []CheckedFile{}}
 	tracked := map[string]bool{}
-	rows, err := database.DB.Query(`SELECT f.id,f.history_id,f.file_path,f.source_path,f.identity,h.batch_id,h.media_type
- FROM current_links f JOIN history h ON h.id=f.history_id ORDER BY f.id DESC`)
+	var err error
+	report.Files, err = r.TrackedFiles()
 	if err != nil {
-		return report, err
-	}
-	for rows.Next() {
-		var f CheckedFile
-		if err := rows.Scan(&f.ID, &f.HistoryID, &f.FilePath, &f.SourcePath, &f.identity, &f.BatchID, &f.MediaType); err != nil {
-			rows.Close()
-			return report, err
-		}
-		report.Files = append(report.Files, f)
-		tracked[f.FilePath] = true
-	}
-	if err := rows.Err(); err != nil {
 		return report, err
 	}
 	report.Repairs, err = latestRepairs()
@@ -251,13 +274,7 @@ func (r Roots) CheckHealth() (Health, error) {
 	for i := range report.Files {
 		f := &report.Files[i]
 		report.Checked++
-		f.Status = r.status(f.HistoryFile)
-		f.Name, f.Season = linkDestination(f.FilePath, f.MediaType)
-		if f.Season >= 0 {
-			if n, ok := scanner.FilenameSeason(filepath.Base(f.FilePath)); ok && n != f.Season {
-				f.FilenameSeason = &n
-			}
-		}
+		tracked[f.FilePath] = true
 		switch f.Status {
 		case "missing-source", "mismatch":
 			if key := videoIdentity(r.rootFor(f.MediaType), f.FilePath); key != "" {
@@ -311,7 +328,7 @@ func (r Roots) CheckHealth() (Health, error) {
 			}
 			if d.IsDir() {
 				if root == r.Shows && filepath.Dir(filepath.Dir(path)) == filepath.Clean(root) {
-					if n := scanner.SeasonNumber(d.Name()); n >= 0 {
+					if n := scanner.LibrarySeasonNumber(d.Name()); n >= 0 {
 						key := fmt.Sprintf("%s/%d", filepath.Dir(path), n)
 						if first, ok := seasons[key]; ok {
 							report.Issues = append(report.Issues, HealthIssue{Kind: "duplicate-season", Path: path, Related: first})

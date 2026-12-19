@@ -9,26 +9,38 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"link-anime/internal/scanner"
 )
 
 // LocalLink carries a library-relative suffix so different container mount
 // prefixes do not prevent a match. A bare filename is never enough.
 type LocalLink struct {
 	Path, Relative, Folder, Batch string
+	Source, LinkStatus            string
+	LinkID                        int64
+	FilenameSeason                *int
 	Size                          int64
 	Recent                        bool
 }
 type FileReview struct {
-	Recent     bool        `json:"-"`
-	ID         int         `json:"id"`
-	Batch      string      `json:"batch,omitempty"`
-	Path       string      `json:"path"`
-	Status     string      `json:"status"`
-	Expected   string      `json:"expected,omitempty"`
-	Matches    []Reference `json:"matches"`
-	Revision   string      `json:"revision,omitempty"`
-	Locations  int         `json:"locations"`
-	Duplicates []string    `json:"duplicates,omitempty"`
+	SeasonConfirmed bool        `json:"seasonConfirmed,omitempty"`
+	Source          string      `json:"source,omitempty"`
+	LinkID          int64       `json:"linkId,omitempty"`
+	LinkStatus      string      `json:"linkStatus,omitempty"`
+	FilenameSeason  *int        `json:"filenameSeason,omitempty"`
+	Size            int64       `json:"size,omitempty"`
+	ExpectedID      int         `json:"expectedId,omitempty"`
+	Recent          bool        `json:"-"`
+	ID              int         `json:"id"`
+	Batch           string      `json:"batch,omitempty"`
+	Path            string      `json:"path"`
+	Status          string      `json:"status"`
+	Expected        string      `json:"expected,omitempty"`
+	Matches         []Reference `json:"matches"`
+	Revision        string      `json:"revision,omitempty"`
+	Locations       int         `json:"locations"`
+	Duplicates      []string    `json:"duplicates,omitempty"`
 }
 type Reference struct {
 	Series  int    `json:"series"`
@@ -52,7 +64,7 @@ func (f shokoFile) revision(server string) string {
 }
 
 func (f shokoFile) review(server string, names map[int]string) FileReview {
-	row := FileReview{ID: f.ID, Revision: f.revision(server), Matches: []Reference{}, Locations: len(f.Locations), Status: "unrecognized"}
+	row := FileReview{ID: f.ID, Size: f.Size, Revision: f.revision(server), Matches: []Reference{}, Locations: len(f.Locations), Status: "unrecognized"}
 	for _, xref := range f.SeriesIDs {
 		if xref.SeriesID.ID == nil {
 			continue
@@ -74,7 +86,16 @@ func (f shokoFile) review(server string, names map[int]string) FileReview {
 }
 
 func (c *Client) Review(links []LocalLink, overrides map[string]int, refresh bool) ([]FileReview, error) {
-	_, files, err := c.fileIndex(refresh)
+	return c.matchFiles(links, overrides, refresh, false)
+}
+
+// Inspection also includes Shoko releases outside link-anime history.
+func (c *Client) Inspection(links []LocalLink, overrides map[string]int, refresh bool) ([]FileReview, error) {
+	return c.matchFiles(links, overrides, refresh, true)
+}
+
+func (c *Client) matchFiles(links []LocalLink, overrides map[string]int, refresh, all bool) ([]FileReview, error) {
+	folders, files, err := c.fileIndex(refresh)
 	if err != nil {
 		return nil, err
 	}
@@ -107,9 +128,27 @@ func (c *Client) Review(links []LocalLink, overrides map[string]int, refresh boo
 	rows := make([]FileReview, 0, len(links))
 	for _, l := range links {
 		row := FileReview{Path: l.Path, Batch: l.Batch, Status: "not-found", Matches: []Reference{}}
-		expected, manual := overrides[l.Folder]
+		// A season-specific choice wins over its parent. A folder holding
+		// several AniDB series cannot be judged by its title alone.
+		var expected int
+		var manual bool
+		within, _ := filepath.Rel(l.Folder, filepath.Dir(l.Path))
+		season, _, _ := strings.Cut(within, string(filepath.Separator))
+		isSeason := scanner.LibrarySeasonNumber(season) >= 0
+		if isSeason {
+			expected, manual = overrides[filepath.Join(l.Folder, season)]
+		}
+		seasonChoice := manual && expected > 0
 		if !manual {
-			expected = titles[strings.ToLower(filepath.Base(l.Folder))]
+			expected, manual = overrides[l.Folder]
+		}
+		if !manual {
+			name := filepath.Base(l.Folder)
+			if id, ok := folders[name]; !ok || id != 0 {
+				expected = titles[strings.ToLower(name)]
+			} else if isSeason {
+				expected = folders[name+"/"+season]
+			}
 		}
 		if l.Size < 0 {
 			row.Status = "missing-local"
@@ -143,7 +182,14 @@ func (c *Client) Review(links []LocalLink, overrides map[string]int, refresh boo
 				}
 			}
 		}
+		row.SeasonConfirmed = seasonChoice && row.Status == "recognized"
 		row.Expected = names[expected]
+		row.ExpectedID = expected
+		row.Source, row.LinkID, row.LinkStatus = l.Source, l.LinkID, l.LinkStatus
+		row.FilenameSeason = l.FilenameSeason
+		if l.Size > 0 {
+			row.Size = l.Size
+		}
 		row.Recent = l.Recent
 		rows = append(rows, row)
 	}
@@ -160,6 +206,9 @@ func (c *Client) Review(links []LocalLink, overrides map[string]int, refresh boo
 	}
 	if err := c.verifyEpisodes(rows); err != nil {
 		return nil, err
+	}
+	if all {
+		return rows, nil
 	}
 	external := slices.DeleteFunc(rows[tracked:], func(row FileReview) bool {
 		return len(row.Matches) > 0 && len(row.Duplicates) == 0
@@ -193,9 +242,17 @@ func (c *Client) verifyEpisodes(rows []FileReview) error {
 	if len(byEpisode) == 0 {
 		return nil
 	}
+	sources := "AniDB"
+	for _, row := range rows {
+		if row.FilenameSeason != nil && row.Status == "recognized" && !row.SeasonConfirmed {
+			sources += ",TMDB"
+			break
+		}
+	}
 	// Avoid retaining episode artwork and descriptions for the entire server.
 	type localEpisode struct {
 		IDs   ShokoEpIDs
+		TMDB  *EpisodePlacements
 		AniDB *struct {
 			Number int `json:"EpisodeNumber"`
 			Title  string
@@ -206,7 +263,7 @@ func (c *Client) verifyEpisodes(rows []FileReview) error {
 	read := 0
 	for page := 1; ; page++ {
 		var data listResult[localEpisode]
-		path := fmt.Sprintf("/api/v3/Episode?includeMissing=False&includeUnaired=True&includeDataFrom=AniDB&pageSize=500&page=%d", page)
+		path := fmt.Sprintf("/api/v3/Episode?includeMissing=False&includeUnaired=True&includeDataFrom=%s&pageSize=500&page=%d", sources, page)
 		if err := c.request("GET", path, nil, &data); err != nil {
 			return fmt.Errorf("could not verify Shoko episodes: %w", err)
 		}
@@ -227,6 +284,8 @@ func (c *Client) verifyEpisodes(rows []FileReview) error {
 			continue
 		}
 		others := map[string]bool{}
+		season := scanner.LibrarySeasonNumber(filepath.Base(filepath.Dir(row.Path)))
+		confirmed := row.FilenameSeason != nil && len(row.Matches) > 0 && season >= 0
 		for j := range row.Matches {
 			ref := &row.Matches[j]
 			ep, ok := episodes[ref.Episode]
@@ -234,6 +293,7 @@ func (c *Client) verifyEpisodes(rows []FileReview) error {
 				row.Status = "unverified"
 				continue
 			}
+			confirmed = confirmed && ep.TMDB.confirmsSeason(season)
 			if ep.AniDB != nil {
 				ref.Number = &ep.AniDB.Number
 				ref.Type = ep.AniDB.Type
@@ -245,12 +305,33 @@ func (c *Client) verifyEpisodes(rows []FileReview) error {
 				}
 			}
 		}
+		row.SeasonConfirmed = row.Status == "recognized" && (row.SeasonConfirmed || confirmed)
 		for path := range others {
 			row.Duplicates = append(row.Duplicates, path)
 		}
 		sort.Strings(row.Duplicates)
 	}
 	return nil
+}
+
+// A conflicting filename is only explained if every visible placement
+// agrees with the folder. Absolute episode numbers give no season evidence.
+func (p *EpisodePlacements) confirmsSeason(season int) bool {
+	if p == nil {
+		return false
+	}
+	var only *SeasonEpisode
+	for i := range p.Episodes {
+		pos := &p.Episodes[i]
+		if pos.IsHidden {
+			continue
+		}
+		if pos.EpisodeNumber <= 0 || pos.SeasonNumber != season || (only != nil && *only != *pos) {
+			return false
+		}
+		only = pos
+	}
+	return only != nil
 }
 
 type Correction struct {

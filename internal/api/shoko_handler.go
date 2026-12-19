@@ -10,6 +10,7 @@ import (
 
 	"link-anime/internal/database"
 	"link-anime/internal/models"
+	"link-anime/internal/scanner"
 	"link-anime/internal/shoko"
 
 	"github.com/go-chi/chi/v5"
@@ -78,7 +79,7 @@ func (s *Server) handleShokoSeriesDetail(w http.ResponseWriter, r *http.Request)
 	}
 
 	id, err := strconv.Atoi(chi.URLParam(r, "id"))
-	if err != nil {
+	if err != nil || id < 1 {
 		jsonError(w, "invalid series ID", http.StatusBadRequest)
 		return
 	}
@@ -100,14 +101,14 @@ func (s *Server) handleShokoSeriesEpisodes(w http.ResponseWriter, r *http.Reques
 	}
 
 	id, err := strconv.Atoi(chi.URLParam(r, "id"))
-	if err != nil {
+	if err != nil || id < 1 {
 		jsonError(w, "invalid series ID", http.StatusBadRequest)
 		return
 	}
 
 	includeMissing := r.URL.Query().Get("includeMissing") == "true"
 
-	episodes, err := client.GetSeriesEpisodes(id, includeMissing)
+	episodes, err := client.SeriesEpisodes(id, includeMissing, r.URL.Query().Get("allTypes") == "true")
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -187,11 +188,21 @@ func (s *Server) handleShokoCatalog(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) libraryFolders() []string {
 	var paths []string
-	for _, root := range []string{s.getMediaDir(), s.getMoviesDir()} {
+	shows := s.getMediaDir()
+	for _, root := range []string{shows, s.getMoviesDir()} {
 		entries, _ := os.ReadDir(root)
 		for _, entry := range entries {
 			if entry.IsDir() {
-				paths = append(paths, filepath.Join(root, entry.Name()))
+				path := filepath.Join(root, entry.Name())
+				paths = append(paths, path)
+				if root == shows {
+					seasons, _ := os.ReadDir(path)
+					for _, season := range seasons {
+						if season.IsDir() && scanner.LibrarySeasonNumber(season.Name()) >= 0 {
+							paths = append(paths, filepath.Join(path, season.Name()))
+						}
+					}
+				}
 			}
 		}
 	}
@@ -231,7 +242,11 @@ func (s *Server) handleShokoFolderMap(w http.ResponseWriter, r *http.Request) {
 	}
 	// Preserve the name-keyed response for existing clients.
 	byName := map[string]shoko.FolderMapping{}
+	shows, movies := s.getMediaDir(), s.getMoviesDir()
 	for _, path := range paths {
+		if filepath.Dir(path) != shows && filepath.Dir(path) != movies {
+			continue
+		}
 		if m, ok := matches[path]; ok && m.ShokoID > 0 {
 			byName[filepath.Base(path)] = m
 		}

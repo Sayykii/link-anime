@@ -35,6 +35,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		QbitPass:     settingOr("qbit_pass", s.Config.QbitPass),
 		QbitCategory: settingOr("qbit_category", s.Config.QbitCategory),
 		ShokoURL:     settingOr("shoko_url", s.Config.ShokoURL),
+		ShokoWebURL:  settingOr("shoko_web_url", ""),
 		ShokoAPIKey:  settingOr("shoko_apikey", s.Config.ShokoAPIKey),
 		NotifyURL:    settingOr("notify_url", s.Config.NotifyURL),
 		DownloadDir:  s.getDownloadDir(),
@@ -63,7 +64,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if req.ShokoWebURL != "" && webUIBase(req.ShokoWebURL) == "" {
+		jsonError(w, "Use an HTTP or HTTPS browser URL without credentials, query or fragment.", 400)
+		return
+	}
 	pairs := map[string]string{
+		"shoko_web_url": req.ShokoWebURL,
 		"qbit_url":      req.QbitURL,
 		"qbit_user":     req.QbitUser,
 		"qbit_category": req.QbitCategory,

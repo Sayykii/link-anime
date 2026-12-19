@@ -19,6 +19,7 @@ const settings = ref<Settings>({
   qbitPass: '',
   qbitCategory: '',
   shokoUrl: '',
+  shokoWebUrl: '',
   shokoApiKey: '',
   notifyUrl: '',
   downloadDir: '',
@@ -215,6 +216,11 @@ async function changePassword() {
           <div class="space-y-2">
             <Label>URL</Label>
             <Input v-model="settings.shokoUrl" placeholder="http://shoko:8111" />
+          </div>
+          <div class="space-y-2">
+            <Label for="shoko-browser">Shoko browser URL (optional)</Label>
+            <Input id="shoko-browser" v-model="settings.shokoWebUrl" type="url" placeholder="https://shoko.example.com" />
+            <p class="text-xs text-muted-foreground">Use the address you open on your phone for links from the Library. The server keeps using the API URL above.</p>
           </div>
           <div class="space-y-2">
             <Label>API Key</Label>

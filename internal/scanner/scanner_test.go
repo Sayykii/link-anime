@@ -134,3 +134,25 @@ func TestDownloadCoverage(t *testing.T) {
 		t.Fatalf("partial link: %+v %v", items, err)
 	}
 }
+
+func TestLibrarySpecialsReuseAndDownloadScope(t *testing.T) {
+	root := t.TempDir()
+	show := filepath.Join(root, "Show")
+	specials := filepath.Join(show, "Specials")
+	writeFile(t, filepath.Join(specials, "Extra.mkv"))
+	shows, err := ScanLibrary(root)
+	if err != nil || len(shows) != 1 || len(shows[0].Seasons) != 1 || shows[0].Seasons[0].Number != 0 || shows[0].Episodes != 1 {
+		t.Fatal(shows, err)
+	}
+	if got := SeasonDestination(show, 0); got != specials {
+		t.Fatal("expected to reuse the existing specials folder", got)
+	}
+	if len(FindSeasonDirs(show)) != 0 {
+		t.Fatal("a download with a bonus directory must not become a season pack")
+	}
+	defaultDir := filepath.Join(show, "Season 0")
+	writeFile(t, filepath.Join(defaultDir, "Extra2.mkv"))
+	if got := SeasonDestination(show, 0); got != defaultDir {
+		t.Fatal("duplicate directories must prefer Season 0", got)
+	}
+}

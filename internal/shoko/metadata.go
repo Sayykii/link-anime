@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"strconv"
 )
 
 // GetSeries returns a paginated list of series from Shoko.
@@ -68,51 +67,42 @@ func (c *Client) GetSeriesDetails(id int) (*ShokoSeries, error) {
 		return nil, fmt.Errorf("shoko not configured")
 	}
 
-	path := fmt.Sprintf("/api/v3/Series/%d?includeDataFrom=AniDB", id)
-	resp, err := c.doRequest("GET", path, nil)
-	if err != nil {
-		return nil, fmt.Errorf("shoko get series detail: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("shoko series detail failed (status %d): %s", resp.StatusCode, string(body))
-	}
-
 	var series ShokoSeries
-	if err := json.NewDecoder(resp.Body).Decode(&series); err != nil {
-		return nil, fmt.Errorf("shoko decode series detail: %w", err)
+	path := fmt.Sprintf("/api/v3/Series/%d?includeDataFrom=AniDB,TMDB", id)
+	if err := c.request("GET", path, nil, &series); err != nil {
+		return nil, err
 	}
-
 	return &series, nil
 }
 
-// GetSeriesEpisodes returns episodes for a series.
+// GetSeriesEpisodes keeps the regular-only behavior of older API clients.
 func (c *Client) GetSeriesEpisodes(seriesID int, includeMissing bool) ([]ShokoEpisode, error) {
-	if !c.IsConfigured() {
-		return nil, fmt.Errorf("shoko not configured")
-	}
+	return c.SeriesEpisodes(seriesID, includeMissing, false)
+}
 
-	path := fmt.Sprintf("/api/v3/Series/%d/Episode?pageSize=0&includeMissing=%[2]s&includeUnaired=%[2]s&includeDataFrom=AniDB&type=Episode",
-		seriesID, strconv.FormatBool(includeMissing))
-	resp, err := c.doRequest("GET", path, nil)
-	if err != nil {
-		return nil, fmt.Errorf("shoko get episodes: %w", err)
+func (c *Client) SeriesEpisodes(id int, missing, allTypes bool) ([]ShokoEpisode, error) {
+	if !c.IsConfigured() || id < 1 {
+		return nil, fmt.Errorf("choose a configured Shoko series")
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("shoko episodes failed (status %d): %s", resp.StatusCode, string(body))
+	filters := "&type=Episode"
+	if allTypes {
+		filters = ""
 	}
-
-	var result listResult[ShokoEpisode]
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("shoko decode episodes: %w", err)
+	episodes := []ShokoEpisode{}
+	for page := 1; ; page++ {
+		var data listResult[ShokoEpisode]
+		path := fmt.Sprintf("/api/v3/Series/%d/Episode?pageSize=500&page=%d&includeMissing=%t&includeUnaired=%t&includeDataFrom=AniDB,TMDB%s", id, page, missing, missing, filters)
+		if err := c.request("GET", path, nil, &data); err != nil {
+			return nil, err
+		}
+		episodes = append(episodes, data.List...)
+		if len(episodes) >= data.Total {
+			return episodes, nil
+		}
+		if len(data.List) == 0 {
+			return nil, fmt.Errorf("incomplete Shoko series episode list")
+		}
 	}
-
-	return result.List, nil
 }
 
 // GetDashboardStats returns collection statistics.

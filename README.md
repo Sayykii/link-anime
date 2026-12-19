@@ -12,7 +12,7 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 - **Dashboard** shows pending links, active downloads, service status and recent activity
 - **Downloads** groups loose episodes by title and shows which releases are partially linked
 - **Link wizard** suggests existing folders, previews a batch of downloads and lets you correct each destination
-- **Library browser** searches local folders and the Shoko catalog, shows missing episodes and lets you inspect files before unlinking
+- **Library** lets you browse posters or a list, search alternate titles, compare season coverage and inspect the files behind an episode
 - **Hardlink safety** — warns before removing files that are the last remaining copy (nlink=1)
 - **History** groups links by batch and lets you undo a whole batch or individual files
 - **Repair center** compares local hardlinks and Shoko matches, previews individual repairs and lets you undo local changes
@@ -48,9 +48,19 @@ Open **Repair center** from the sidebar, Library or History. **Scan again** chec
 
 Choose **Preview changes** and verify both paths before confirming. The app rechecks the files and refuses occupied destinations. **Undo** lets you review the most recent local repair for each file and step back in order while the paths are still safe. Local repairs leave Shoko alone. After moving or restoring a link, use **Shoko import** to queue a scan when ready.
 
+## Browsing the Library
+
+Use the menu on a poster or list row to open episodes, inspect files, manage a folder or search Nyaa. Filter by **Incomplete** for titles with missing episodes, **Needs review** for file issues or **Unidentified files** for files without a verified episode. Local folders remain available if Shoko is offline.
+
+Open a title to see its alternate names, dates, studios, genres, rating and related titles when the metadata is available. Related titles open in the Library when Shoko has the series, or on AniDB otherwise. If the Shoko API runs behind a Docker gateway, set **Settings → Shoko Server → Shoko browser URL** to the address you open in a browser. This optional setting only affects outbound links.
+
+- Choose **Grid** or **Titles** and select an episode to see its status, files, download paths and hardlink checks. Regular episodes, specials and credits have separate totals. An unambiguous TMDB placement supplies the season number. The episode dialog also shows the original AniDB number. Ambiguous placements keep the AniDB number.
+- **Files and matches** lists files linked to the series or its local folders. **Review link** opens that file in the Repair center. Files outside link-anime history have no recorded download to check. Several files for one episode can be intentional alternate releases.
+- **Identify file** or **Review match** opens the current Shoko assignment. Search for a series, choose an episode or special, then review and confirm the proposed assignment. **Rescan file** also requires confirmation. These operations affect Shoko and all locations of the Shoko file. Only a verified file reference can be edited. Use Shoko's own editor to replace a multi-episode mapping.
+
 ## Finding and tracking episodes
 
-Open **Missing episodes** to see regular episodes without a local file in Shoko. The Missing tab requires a full air date on or before today. Future dates appear under Upcoming. Missing or incomplete dates appear under Undated. Transfer hints use the release title and episode number. Names that differ from the Shoko title can require a manual check in Downloads.
+Open **Missing episodes** to see regular episodes without a local file in Shoko. The Missing tab requires a full air date on or before today. Future dates appear under Upcoming. Missing or incomplete dates appear under Undated. **Downloading** groups likely qBittorrent matches by title and episode number, with separate progress, paused, stalled and completed labels. A match is a hint. Check Downloads if a release has an unusual name. **Unidentified** lists files to check before getting another copy, including files with no known series.
 
 **Search Nyaa** opens an editable search. Review the results before choosing **Add**. Use the torrent menu in Downloads to pause or resume a transfer.
 
@@ -68,7 +78,7 @@ Use **Activity → Timeline** for alerts and retries. Dismissing an alert leaves
 
 Shoko review compares active History entries by relative path and size, then checks the linked episode IDs against Shoko's series and local episodes. The app checks recent links again while identification is pending. A timeout or failed lookup appears in Activity. Use **Refresh** after long imports.
 
-A **Check season** hint compares an explicit `S02E01` filename with its library folder. AniDB can number episodes continuously across seasons, so its episode number is shown for comparison only. A series warning can be intentional for a folder containing several seasons or series. Review the file, current assignment and affected locations before confirming a rescan or correction. These actions change Shoko and may require admin permissions. Use Shoko's editor for multi-episode assignments. History undo only removes library links.
+A **Check season** hint compares an explicit `S02E01` filename with its library folder. AniDB can number episodes continuously across seasons, so its episode number is shown for comparison only. A verified season match or an unambiguous placement in that season clears the filename hint. Other warnings remain visible. Review the file, current assignment and affected locations before confirming a rescan or correction. These actions change Shoko and may require admin permissions. Use Shoko's editor for multi-episode assignments. History undo only removes library links.
 
 ## Stack
 
@@ -176,9 +186,9 @@ If qBittorrent or Shoko Server run in separate Docker containers on the same hos
 
 The integration targets Shoko Server 6.0.1 and API v3. In **Settings**, use **Test Connection** to check the entered URL, version and permissions before saving. Automatic imports require a Shoko admin API key. Testing the connection does not run an import.
 
-The Library caches the Shoko catalog and folder matches for two minutes. Use **Refresh** to reload them immediately. Open **Files** on a matched title or select an unmatched folder to change its match. Corrections are saved in link-anime for that server and local path. They leave the files and Shoko metadata untouched.
+The Library caches Shoko catalog and file data for two minutes. Use **Refresh** to reload them immediately. Use **Manage folder** on a title or open an unmatched folder directly. Expand a season and select **Match season** to choose a different Shoko series for a sequel or specials. A saved season choice takes precedence over the parent folder. **Leave unmatched** prevents automatic matching. **Restore automatic match** removes a saved choice and falls back to the parent or file evidence. These choices are stored in link-anime for that server and local path. They leave the files and Shoko metadata untouched.
 
-For a folder download, the wizard links videos directly inside recognized season directories, or directly in the download folder if it has no season directories. It excludes nested extras from the pending count. Existing season directories such as `S01` and `Season 01` are reused. Existing duplicates are left in place.
+For a folder download, the wizard links videos directly inside recognized season directories, or directly in the download folder if it has no season directories. It excludes nested extras from the pending count. Existing season directories such as `S01` and `Season 01` are reused. Season zero also recognizes an existing `Specials` folder. Existing duplicates are left in place.
 
 ### Settings
 

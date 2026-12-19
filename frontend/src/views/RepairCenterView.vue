@@ -21,7 +21,8 @@ const checking = ref(false)
 const comparing = ref(false)
 const selection = ref<RepairSelection>()
 const correction = ref<ShokoReview>()
-const tab = ref<'review' | 'tracked' | 'outside' | 'undo'>('review')
+const focusedFile = ref(Number(router.currentRoute.value.query.file) || 0)
+const tab = ref<'review' | 'tracked' | 'outside' | 'undo'>(focusedFile.value ? 'tracked' : 'review')
 const filter = ref('')
 const query = ref('')
 const limit = ref(30)
@@ -42,13 +43,21 @@ const filters = computed(() => {
   return counts
 })
 const visible = computed(() => rows.value.filter(r =>
-  (!filter.value || r.labels.includes(filter.value)) && matchesQuery(r, query.value)))
+  (!focusedFile.value || r.file?.id === focusedFile.value) && (!filter.value || r.labels.includes(filter.value)) && matchesQuery(r, query.value)))
 const history = computed(() => repairs.value.filter(r =>
   [r.oldPath, r.newPath, r.newSource, r.oldSource, actionLabels[r.action]]
     .some(field => field.toLowerCase().includes(query.value.trim().toLowerCase()))))
 const count = computed(() => tab.value === 'undo' ? history.value.length : visible.value.length)
 watch([query, filter, tab], () => { limit.value = 30 })
-watch(tab, () => { filter.value = ''; query.value = '' })
+watch(tab, () => {
+  filter.value = ''
+  query.value = ''
+  if (focusedFile.value) clearFocus()
+})
+function clearFocus() {
+  focusedFile.value = 0
+  router.replace('/repairs')
+}
 
 async function scanDisk() {
   checking.value = true
@@ -81,6 +90,7 @@ async function scan() {
 }
 async function saved(plan: RepairPlan) {
   selection.value = undefined
+  if (focusedFile.value && plan.action === 'archive') clearFocus()
   const moved = !shokoError.value && (plan.action === 'move' || plan.action === 'restore' && !plan.undo)
   toast.success(plan.undo ? 'Repair undone' : 'Library repaired', moved ? {
     description: 'Queue an import to let Shoko check the library.',
@@ -134,6 +144,7 @@ onMounted(scan)
         <option v-if="filter && !filters.has(filter)" :value="filter">{{ filter }} (0)</option>
       </select>
     </div>
+    <Button v-if="focusedFile" size="sm" variant="outline" @click="clearFocus"><X /> Show all links</Button>
     <p v-if="tab === 'outside'" class="text-sm text-muted-foreground">These videos have no active link record. They may be intentional imports. Check them manually before changing anything.</p>
     <p v-else-if="tab === 'undo'" class="text-sm text-muted-foreground">The latest local repair for each file appears here. Undo it to see earlier repairs. Shoko changes are managed separately.</p>
 
@@ -170,7 +181,7 @@ onMounted(scan)
             <span v-if="row.file" class="wrap-anywhere font-semibold">{{ row.file.name }}{{ row.file.season >= 0 ? ' · Season ' + row.file.season : '' }}</span>
           </div>
           <p v-if="row.note" class="text-muted-foreground">{{ row.note }}</p>
-          <p v-if="row.file?.filenameSeason != null" class="text-muted-foreground">Filename suggests season {{ row.file.filenameSeason }}. Release numbering can differ.</p>
+          <p v-if="row.file?.filenameSeason != null && !row.shoko?.seasonConfirmed" class="text-muted-foreground">Filename suggests season {{ row.file.filenameSeason }}. Release numbering can differ.</p>
           <div class="space-y-1 text-xs">
             <code class="block wrap-anywhere">{{ row.path }}</code>
             <code v-if="row.file?.sourcePath" class="block wrap-anywhere text-muted-foreground">Source · {{ row.file.sourcePath }}</code>

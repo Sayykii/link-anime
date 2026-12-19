@@ -130,6 +130,7 @@ type Settings struct {
 	QbitPass     string `json:"qbitPass"`
 	QbitCategory string `json:"qbitCategory"`
 	ShokoURL     string `json:"shokoUrl"`
+	ShokoWebURL  string `json:"shokoWebUrl"`
 	ShokoAPIKey  string `json:"shokoApiKey"`
 	NotifyURL    string `json:"notifyUrl"`
 	DownloadDir  string `json:"downloadDir"`
