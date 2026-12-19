@@ -24,6 +24,7 @@ type Client struct {
 	catalog      []SeriesSummary
 	catalogUntil time.Time
 	foldersMu    sync.Mutex
+	files        []shokoFile
 	folders      SeriesFolderMap
 	foldersUntil time.Time
 }

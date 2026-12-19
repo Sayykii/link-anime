@@ -225,15 +225,12 @@ func (s *Server) handleTestRSSRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Apply the same filters the poller would use
-	results = rss.FilterResults(results, rule)
-
-	if results == nil {
-		jsonOK(w, []interface{}{})
+	decisions, err := s.Poller.Preview(rule, results)
+	if err != nil {
+		jsonError(w, err.Error(), 500)
 		return
 	}
-
-	jsonOK(w, results)
+	jsonOK(w, decisions)
 }
 
 // handleRSSPollNow triggers an immediate RSS poll.

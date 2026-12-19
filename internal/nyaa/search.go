@@ -20,6 +20,7 @@ const (
 
 // rssItem represents a single item in the Nyaa RSS feed.
 type rssItem struct {
+	InfoHash string `xml:"https://nyaa.si/xmlns/nyaa infoHash"`
 	Title    string `xml:"title"`
 	Link     string `xml:"link"`
 	GUID     string `xml:"guid"`
@@ -76,16 +77,10 @@ func Search(query string, filter string, category string) ([]models.NyaaResult, 
 		seeders, _ := strconv.Atoi(item.Seeders)
 		leechers, _ := strconv.Atoi(item.Leechers)
 
-		// Extract magnet from link or GUID (Nyaa provides torrent links, not magnets in RSS)
-		// We'll provide the download link; the handler can fetch magnet if needed
 		magnet := item.Link
-		if strings.HasPrefix(item.GUID, "https://nyaa.si/view/") {
-			// We'll construct a magnet-fetch URL; actual magnet requires scraping the page
-			// For now, use the torrent download link
-			magnet = item.Link
-		}
 
 		results = append(results, models.NyaaResult{
+			InfoHash: strings.ToLower(strings.TrimSpace(item.InfoHash)),
 			Title:    item.Title,
 			Magnet:   magnet,
 			Size:     item.Size,
@@ -159,6 +154,7 @@ func FetchRSSFeed(rssURL string) ([]models.NyaaResult, error) {
 		leechers, _ := strconv.Atoi(item.Leechers)
 
 		results = append(results, models.NyaaResult{
+			InfoHash: strings.ToLower(strings.TrimSpace(item.InfoHash)),
 			Title:    item.Title,
 			Magnet:   item.Link,
 			Size:     item.Size,

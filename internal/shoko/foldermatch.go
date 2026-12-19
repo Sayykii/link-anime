@@ -14,6 +14,8 @@ type SeriesFolderMap map[string]int // folderName → shokoSeriesID
 
 // shokoFile represents a file in the Shoko API.
 type shokoFile struct {
+	Size      int64
+	IsIgnored bool
 	ID        int               `json:"ID"`
 	Locations []shokoLocation   `json:"Locations"`
 	SeriesIDs []shokoSeriesXRef `json:"SeriesIDs"`
@@ -25,6 +27,10 @@ type shokoLocation struct {
 }
 
 type shokoSeriesXRef struct {
+	EpisodeIDs []struct {
+		ID    int
+		AniDB int
+	}
 	SeriesID struct {
 		ID *int `json:"ID"` // null when local metadata doesn't exist yet
 	} `json:"SeriesID"`
@@ -41,11 +47,17 @@ func addMatch(index map[string]int, key string, id int) {
 }
 
 func (c *Client) BuildFolderMap(refresh bool) (SeriesFolderMap, error) {
+	folders, _, err := c.fileIndex(refresh)
+	return folders, err
+}
+
+func (c *Client) fileIndex(refresh bool) (SeriesFolderMap, []shokoFile, error) {
 	c.foldersMu.Lock()
 	defer c.foldersMu.Unlock()
 	if !refresh && time.Now().Before(c.foldersUntil) {
-		return c.folders, nil
+		return c.folders, c.files, nil
 	}
+	var all []shokoFile
 	result := make(SeriesFolderMap)
 	read := 0
 	const pageSize = 500
@@ -53,18 +65,19 @@ func (c *Client) BuildFolderMap(refresh bool) (SeriesFolderMap, error) {
 		path := fmt.Sprintf("/api/v3/File?pageSize=%d&page=%d&include=XRefs", pageSize, page)
 		resp, err := c.doRequest("GET", path, nil)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
-			return nil, fmt.Errorf("Shoko file list returned status %d", resp.StatusCode)
+			return nil, nil, fmt.Errorf("Shoko file list returned status %d", resp.StatusCode)
 		}
 		var files listResult[shokoFile]
 		err = json.NewDecoder(resp.Body).Decode(&files)
 		resp.Body.Close()
 		if err != nil {
-			return nil, fmt.Errorf("decode Shoko files: %w", err)
+			return nil, nil, fmt.Errorf("decode Shoko files: %w", err)
 		}
+		all = append(all, files.List...)
 		for _, file := range files.List {
 			for _, location := range file.Locations {
 				relative := strings.TrimLeft(strings.ReplaceAll(location.RelativePath, "\\", "/"), "/")
@@ -84,12 +97,13 @@ func (c *Client) BuildFolderMap(refresh bool) (SeriesFolderMap, error) {
 			break
 		}
 		if len(files.List) == 0 {
-			return nil, fmt.Errorf("incomplete Shoko file list")
+			return nil, nil, fmt.Errorf("incomplete Shoko file list")
 		}
 	}
+	c.files = all
 	c.folders = result
 	c.foldersUntil = time.Now().Add(2 * time.Minute)
-	return result, nil
+	return result, all, nil
 }
 
 // SeriesSummary is the browse index. Keep full descriptions, image collections

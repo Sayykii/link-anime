@@ -94,7 +94,7 @@ func (c *Client) GetSeriesEpisodes(seriesID int, includeMissing bool) ([]ShokoEp
 		return nil, fmt.Errorf("shoko not configured")
 	}
 
-	path := fmt.Sprintf("/api/v3/Series/%d/Episode?pageSize=0&includeMissing=%s&includeDataFrom=AniDB&type=Episode",
+	path := fmt.Sprintf("/api/v3/Series/%d/Episode?pageSize=0&includeMissing=%[2]s&includeUnaired=%[2]s&includeDataFrom=AniDB&type=Episode",
 		seriesID, strconv.FormatBool(includeMissing))
 	resp, err := c.doRequest("GET", path, nil)
 	if err != nil {

@@ -5,9 +5,11 @@ import (
 	"sync"
 	"time"
 
+	"link-anime/internal/database"
 	"link-anime/internal/models"
 	"link-anime/internal/notify"
 	"link-anime/internal/qbit"
+	"link-anime/internal/rss"
 	"link-anime/internal/ws"
 )
 
@@ -20,12 +22,12 @@ type DownloadMonitor struct {
 	category   func() string
 	interval   time.Duration
 
-	// OnComplete is called for each torrent that transitions to completed.
-	// Used by auto-link to process RSS-matched downloads.
-	OnComplete func(models.TorrentStatus)
+	OnSnapshot   func([]models.TorrentStatus)
+	disconnected bool
+	issues       map[string]string
 
 	// Track previous torrent states to detect completions
-	prevStates map[string]float64
+	prevStates map[string]bool
 	mu         sync.Mutex
 
 	stopCh chan struct{}
@@ -48,7 +50,8 @@ func NewDownloadMonitor(
 		notifier:   notifier,
 		category:   category,
 		interval:   interval,
-		prevStates: make(map[string]float64),
+		issues:     map[string]string{},
+		prevStates: make(map[string]bool),
 		stopCh:     make(chan struct{}),
 		done:       make(chan struct{}),
 	}
@@ -96,6 +99,10 @@ func (m *DownloadMonitor) poll() {
 		return
 	}
 	if err != nil {
+		if !m.disconnected {
+			database.Record("downloads", "connection", "qBittorrent unavailable", "Check connection and category settings", "/settings", true)
+		}
+		m.disconnected = true
 		log.Printf("[monitor] failed to poll qBit: %v", err)
 		m.hub.Broadcast(models.WSMessage{Type: "torrent_error"})
 		return
@@ -104,17 +111,33 @@ func (m *DownloadMonitor) poll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.disconnected {
+		database.Record("downloads", "connection", "qBittorrent reconnected", "", "/downloads?tab=torrents", false)
+		m.disconnected = false
+	}
 	var completed []models.TorrentStatus
 
 	for _, t := range torrents {
-		prevProgress, tracked := m.prevStates[t.Hash]
-
-		// Detect newly completed torrents: was being tracked AND progress went from <1 to 1
-		if tracked && prevProgress < 1.0 && t.Progress >= 1.0 {
+		wasComplete, tracked := m.prevStates[t.Hash]
+		complete := rss.Complete(t)
+		if tracked && !wasComplete && complete {
 			completed = append(completed, t)
+			database.Record("downloads", t.Hash, t.Name, "Download complete", "/downloads?tab=local", false)
 		}
-
-		m.prevStates[t.Hash] = t.Progress
+		// Checking a completed torrent must not generate another completion.
+		m.prevStates[t.Hash] = complete || (wasComplete && t.Progress >= 1)
+		switch t.State {
+		case "error", "missingFiles", "stalledDL":
+			if m.issues[t.Hash] != t.State {
+				database.Record("downloads", t.Hash, t.Name, "qBittorrent · "+t.State, "/downloads?tab=torrents", true)
+				m.issues[t.Hash] = t.State
+			}
+		default:
+			if m.issues[t.Hash] != "" {
+				database.Resolve("downloads", t.Hash)
+				delete(m.issues, t.Hash)
+			}
+		}
 	}
 
 	// Clean up old hashes no longer in the torrent list
@@ -125,9 +148,14 @@ func (m *DownloadMonitor) poll() {
 	for hash := range m.prevStates {
 		if !currentHashes[hash] {
 			delete(m.prevStates, hash)
+			if m.issues[hash] != "" {
+				database.Resolve("downloads", hash)
+				delete(m.issues, hash)
+			}
 		}
 	}
 
+	rss.AttachTitles(torrents)
 	// Broadcast torrent progress to all WebSocket clients
 	m.hub.Broadcast(models.WSMessage{
 		Type: "torrent_progress",
@@ -137,6 +165,9 @@ func (m *DownloadMonitor) poll() {
 		},
 	})
 
+	if m.OnSnapshot != nil {
+		m.OnSnapshot(torrents)
+	}
 	// Send notifications for newly completed downloads
 	if len(completed) > 0 {
 		n := m.notifier()
@@ -161,10 +192,6 @@ func (m *DownloadMonitor) poll() {
 				)
 			}
 
-			// Trigger auto-link callback (for RSS-matched downloads)
-			if m.OnComplete != nil {
-				go m.OnComplete(t)
-			}
 		}
 	}
 }

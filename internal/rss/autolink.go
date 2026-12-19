@@ -2,7 +2,8 @@ package rss
 
 import (
 	"fmt"
-	"log"
+	"os"
+	"path/filepath"
 
 	"link-anime/internal/linker"
 	"link-anime/internal/models"
@@ -20,57 +21,38 @@ type AutoLinker struct {
 	ShokoScan   func() // trigger shoko to import new files
 }
 
-// HandleCompletion is called when the download monitor detects a completed torrent.
-// It checks if the torrent came from an RSS match and auto-links it.
-func (a *AutoLinker) HandleCompletion(t models.TorrentStatus) {
-	match, rule := FindMatchByTorrentName(t.Name)
-	if match == nil {
-		return // not from RSS
+// Link a verified completed torrent using its actual content name.
+func (a *AutoLinker) Link(rule models.RSSRule, source string) error {
+	if filepath.Base(source) != source || source == "." || source == ".." {
+		return fmt.Errorf("invalid content name")
 	}
-
-	if !rule.AutoLink {
-		log.Printf("[autolink] skipping %q (auto-link disabled for rule %q)", t.Name, rule.Name)
-		return
+	root := a.DownloadDir()
+	if _, err := os.Lstat(filepath.Join(root, source)); err != nil {
+		return fmt.Errorf("download unavailable at %s, check the download directory", source)
 	}
-
-	log.Printf("[autolink] auto-linking %q → %s S%02d", t.Name, rule.ShowName, rule.Season)
-
 	req := models.LinkRequest{
-		Source: t.Name,
+		Source: source,
 		Type:   rule.MediaType,
 		Name:   rule.ShowName,
 		Season: rule.Season,
 	}
 
-	result, err := linker.Link(req, a.DownloadDir(), a.MediaDir(), a.MoviesDir(), a.Hub)
+	result, err := linker.Link(req, root, a.MediaDir(), a.MoviesDir(), a.Hub)
 	if err != nil {
-		log.Printf("[autolink] failed to link %q: %v", t.Name, err)
-		UpdateMatchStatus(match.ID, "failed")
-
-		a.Hub.Broadcast(models.WSMessage{
-			Type: "autolink_failed",
-			Data: map[string]interface{}{
-				"title":  t.Name,
-				"rule":   rule.Name,
-				"error":  err.Error(),
-			},
-		})
-		return
+		return err
 	}
-
-	if result.Linked == 0 {
-		log.Printf("[autolink] no files linked for %q (skipped=%d)", t.Name, result.Skipped)
-		return
+	if result.Failed > 0 {
+		return fmt.Errorf("could not link %d files, review destinations", result.Failed)
 	}
-
-	UpdateMatchStatus(match.ID, "linked")
-	log.Printf("[autolink] linked %d files for %q → %s", result.Linked, t.Name, result.DestDir)
+	if result.Linked == 0 && result.Skipped > 0 {
+		return nil
+	}
 
 	// Broadcast success
 	a.Hub.Broadcast(models.WSMessage{
 		Type: "autolink_complete",
 		Data: map[string]interface{}{
-			"title":   t.Name,
+			"title":   source,
 			"rule":    rule.Name,
 			"linked":  result.Linked,
 			"destDir": result.DestDir,
@@ -89,12 +71,13 @@ func (a *AutoLinker) HandleCompletion(t models.TorrentStatus) {
 		n.Send(title, msg, []notify.Field{
 			{Name: "Files", Value: fmt.Sprintf("%d", result.Linked)},
 			{Name: "Size", Value: notify.FormatSize(result.Size)},
-			{Name: "Source", Value: t.Name},
+			{Name: "Source", Value: source},
 		}, "green")
 	}
 
 	// Trigger Shoko to import new files
 	if a.ShokoScan != nil {
-		go a.ShokoScan()
+		a.ShokoScan()
 	}
+	return nil
 }

@@ -2,9 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
+	"link-anime/internal/database"
 	"link-anime/internal/models"
+	"link-anime/internal/qbit"
+	"link-anime/internal/rss"
 )
 
 func (s *Server) handleQbitTorrents(w http.ResponseWriter, r *http.Request) {
@@ -30,6 +34,7 @@ func (s *Server) handleQbitTorrents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rss.AttachTitles(torrents)
 	jsonOK(w, torrents)
 }
 
@@ -41,6 +46,8 @@ func (s *Server) handleQbitAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		InfoHash string
+		Title    string
 		Magnet   string `json:"magnet"`
 		Category string `json:"category"`
 		SavePath string `json:"savePath"`
@@ -59,10 +66,20 @@ func (s *Server) handleQbitAdd(w http.ResponseWriter, r *http.Request) {
 		req.Category = settingOr("qbit_category", s.Config.QbitCategory)
 	}
 
-	if err := client.AddMagnet(req.Magnet, req.Category, req.SavePath); err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+	hash, err := client.Add(req.Magnet, req.Category, req.SavePath, req.InfoHash, "")
+	if errors.Is(err, qbit.ErrDuplicate) {
+		jsonError(w, err.Error(), 409)
 		return
 	}
+	if req.Title == "" {
+		req.Title = "Manual download"
+	}
+	if err != nil {
+		database.Record("downloads", req.InfoHash, req.Title, "Could not add download", "/downloads?tab=torrents", true)
+		jsonError(w, err.Error(), 502)
+		return
+	}
+	database.Record("downloads", hash, req.Title, "Submitted to qBittorrent", "/downloads?tab=torrents", false)
 
 	jsonOK(w, map[string]bool{"ok": true})
 }

@@ -1,0 +1,243 @@
+package rss
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"link-anime/internal/database"
+	"link-anime/internal/models"
+	"link-anime/internal/parser"
+	"link-anime/internal/qbit"
+	"link-anime/internal/scanner"
+)
+
+type Decision struct {
+	models.NyaaResult
+	Action         string `json:"action"`
+	Reason         string `json:"reason"`
+	key            string
+	group, quality int
+}
+
+var episodePattern = regexp.MustCompile(`(?i)(?:\b(?:s\d+\s*)?(?:e|ep|episode)\s*|(?:^|\s)[-–—]\s*|^)(\d{1,4})(?:v\d+)?(?:$|[\s.\[(])`)
+var episodeRange = regexp.MustCompile(`(?i)(?:\b|E)\d+\s*[-~]\s*(?:e|ep)?\d+\b`)
+
+func EpisodeNumber(title string) int {
+	if episodeRange.MatchString(title) {
+		return 0
+	}
+	m := episodePattern.FindStringSubmatch(title)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	if n >= 1900 && n <= 2099 {
+		return 0
+	}
+	return n
+}
+
+// Preserve the existing allowlists. Earlier entries have higher priority.
+func priority(title, choices string, group bool) int {
+	if strings.TrimSpace(choices) == "" {
+		return 0
+	}
+	lower := strings.ToLower(title)
+	for i, raw := range strings.Split(strings.ToLower(choices), ",") {
+		option := strings.TrimSpace(raw)
+		if option == "" {
+			continue
+		}
+		if group {
+			option = strings.Trim(option, "[]")
+			if strings.HasPrefix(lower, "["+option+"]") || strings.HasPrefix(lower, option+" ") || strings.HasSuffix(strings.TrimSuffix(lower, filepath.Ext(lower)), "-"+option) {
+				return i
+			}
+		} else if strings.Contains(lower, option) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (p *Poller) destination(rule models.RSSRule) string {
+	if filepath.Base(rule.ShowName) != rule.ShowName || rule.ShowName == "." || rule.ShowName == ".." || rule.ShowName == "" {
+		return ""
+	}
+	if rule.MediaType == "movie" {
+		if p.MoviesDir != nil {
+			return filepath.Join(p.MoviesDir(), rule.ShowName)
+		}
+	} else if p.MediaDir != nil {
+		return scanner.SeasonDestination(filepath.Join(p.MediaDir(), rule.ShowName), rule.Season)
+	}
+	return ""
+}
+
+func localEpisodes(dir string) (map[int]bool, error) {
+	episodes := map[int]bool{}
+	if dir == "" {
+		return episodes, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && scanner.IsVideo(entry.Name()) {
+			episodes[EpisodeNumber(entry.Name())] = true
+		}
+	}
+	return episodes, nil
+}
+
+func episodeKey(rule models.RSSRule, n int) string {
+	if rule.MediaType == "movie" {
+		return "movie/" + strings.ToLower(rule.ShowName)
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("series/%s/%d/%d", strings.ToLower(rule.ShowName), rule.Season, n)
+}
+
+// Transfers started outside RSS have no match row. Compare only exact
+// normalized titles with a single matching episode and season.
+func transferKey(title string) string {
+	n := EpisodeNumber(title)
+	if n == 0 {
+		return ""
+	}
+	parsed := parser.ParseReleaseName(title)
+	season := 1
+	if parsed.Season != nil {
+		season = *parsed.Season
+	}
+	if parsed.Name == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/%d/%d", strings.ToLower(parsed.Name), season, n)
+}
+
+func (p *Poller) Preview(rule models.RSSRule, results []models.NyaaResult) ([]Decision, error) {
+	existing, err := localEpisodes(p.destination(rule))
+	if err != nil {
+		return nil, err
+	}
+	rows, err := database.DB.Query(`SELECT hash,info_hash,episode_key,status FROM rss_matches`)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	episodes := map[string]bool{}
+	defer rows.Close()
+	for rows.Next() {
+		var hash, info, key, state string
+		if err := rows.Scan(&hash, &info, &key, &state); err != nil {
+			return nil, err
+		}
+		seen[hash] = true
+		if info != "" {
+			seen[info] = true
+		}
+		if key != "" && state != "dismissed" {
+			episodes[key] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	transfers := map[string]bool{}
+	if p.getQbit != nil {
+		if c := p.getQbit(); c != nil && c.IsConfigured() {
+			if torrents, err := c.ListTorrents(""); err == nil {
+				for _, torrent := range torrents {
+					if torrent.Hash != "" {
+						transfers[strings.ToLower(torrent.Hash)] = true
+					}
+					if key := transferKey(torrent.Name); key != "" {
+						transfers[key] = true
+					}
+				}
+			}
+		}
+	}
+	decisions := make([]Decision, 0, len(results))
+	for _, result := range results {
+		title := result.Title
+		n := EpisodeNumber(title)
+		d := Decision{NyaaResult: result, key: episodeKey(rule, n), group: priority(title, rule.Groups, true), quality: priority(title, rule.Resolution, false)}
+		parsed := parser.ParseReleaseName(title)
+		switch {
+		case result.Seeders < rule.MinSeeders:
+			d.Reason = "Below minimum seeders"
+		case d.group < 0:
+			d.Reason = "Release group outside preferences"
+		case d.quality < 0:
+			d.Reason = "Resolution outside preferences"
+		case result.Magnet == "":
+			d.Reason = "No download URL"
+		case transfers[result.InfoHash] || transfers[transferKey(title)]:
+			d.Reason = "Already in qBittorrent"
+		case seen[hashTitle(title)] || seen[result.InfoHash]:
+			d.Reason = "Already in match history"
+		case rule.MediaType == "movie" && len(existing) > 0 || n > 0 && existing[n]:
+			d.Reason = "Already in the library"
+		case d.key != "" && episodes[d.key]:
+			d.Reason = "Another release already selected"
+		case parsed.Season != nil && *parsed.Season != rule.Season && rule.MediaType != "movie":
+			d.Reason = "Different season"
+		}
+		decisions = append(decisions, d)
+	}
+	sort.SliceStable(decisions, func(i, j int) bool {
+		a, b := decisions[i], decisions[j]
+		if (a.Reason == "") != (b.Reason == "") {
+			return a.Reason == ""
+		}
+		if a.group != b.group {
+			return a.group < b.group
+		}
+		if a.quality != b.quality {
+			return a.quality < b.quality
+		}
+		return a.Seeders > b.Seeders
+	})
+	for i := range decisions {
+		d := &decisions[i]
+		d.Action = "skip"
+		if d.Reason != "" {
+			continue
+		}
+		if d.key != "" && episodes[d.key] || d.InfoHash != "" && seen[d.InfoHash] {
+			d.Reason = "Higher priority release selected"
+			continue
+		}
+		if d.InfoHash != "" {
+			seen[d.InfoHash] = true
+		}
+		if d.key != "" {
+			episodes[d.key] = true
+		}
+		d.Action = "queue"
+		d.Reason = "Best match by group, quality and seeders"
+		if rule.Approval {
+			d.Action = "review"
+			d.Reason = "Requires your approval"
+		}
+		if d.key == "" {
+			d.Action = "review"
+			d.Reason = "Check episode number or batch"
+		}
+		if d.InfoHash != "" && !qbit.ValidHash(d.InfoHash) {
+			d.Action = "review"
+			d.Reason = "Check release identity"
+		}
+	}
+	return decisions, nil
+}

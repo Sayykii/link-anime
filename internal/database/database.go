@@ -26,6 +26,9 @@ func Init(dataDir string) error {
 	}
 
 	DB.SetMaxOpenConns(1)
+	if _, err := DB.Exec("PRAGMA foreign_keys=ON"); err != nil {
+		return err
+	}
 
 	if err := migrate(); err != nil {
 		return fmt.Errorf("migrate: %w", err)
@@ -43,6 +46,14 @@ func Close() {
 
 func migrate() error {
 	migrations := []string{
+		`CREATE TABLE IF NOT EXISTS activity (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            kind TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
+            attention BOOLEAN NOT NULL DEFAULT 0, target TEXT NOT NULL
+        )`,
+		`CREATE INDEX IF NOT EXISTS activity_ref ON activity(kind,ref,id)`,
+		`CREATE INDEX IF NOT EXISTS activity_attention ON activity(attention,id)`,
+
 		`CREATE TABLE IF NOT EXISTS link_directories (
 			path TEXT PRIMARY KEY,
 			identity TEXT NOT NULL
@@ -116,6 +127,12 @@ func migrate() error {
 	// Column additions (ALTER TABLE doesn't support IF NOT EXISTS in SQLite,
 	// so we ignore "duplicate column" errors)
 	alterMigrations := []string{
+		`ALTER TABLE rss_rules ADD COLUMN approval BOOLEAN NOT NULL DEFAULT 0`,
+		`ALTER TABLE rss_matches ADD COLUMN changed INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE rss_matches ADD COLUMN info_hash TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE rss_matches ADD COLUMN download_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE rss_matches ADD COLUMN episode_key TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE rss_matches ADD COLUMN reason TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE history ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE linked_files ADD COLUMN identity TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE linked_files ADD COLUMN undone INTEGER NOT NULL DEFAULT 0`,
@@ -133,7 +150,11 @@ func migrate() error {
 	}
 
 	// Each pre-batch operation stands alone. Its original grouping is unknowable.
-	_, err := DB.Exec(`UPDATE history SET batch_id='legacy-' || id WHERE batch_id='';
+	_, err := DB.Exec(`CREATE INDEX IF NOT EXISTS rss_episode ON rss_matches(episode_key,status);
+        CREATE INDEX IF NOT EXISTS rss_info_hash ON rss_matches(info_hash);
+        UPDATE rss_matches SET status='legacy', reason='Earlier submission without a verified torrent ID. Check Downloads before linking.'
+        WHERE status IN ('downloaded','pending','failed') AND download_url='' AND info_hash='';
+        UPDATE history SET batch_id='legacy-' || id WHERE batch_id='';
 		CREATE INDEX IF NOT EXISTS history_batch ON history(batch_id);
 		CREATE INDEX IF NOT EXISTS linked_history ON linked_files(history_id);
 		CREATE INDEX IF NOT EXISTS linked_path ON linked_files(file_path);`)

@@ -314,6 +314,22 @@ func Execute(items []models.LinkRequest, revision, downloads, shows, movies stri
 		dirs.discardEmpty()
 		return nil, fmt.Errorf("record link history: %w", err)
 	}
+	if len(created) > 0 {
+		title := items[0].Name
+		if len(items) > 1 {
+			title = fmt.Sprintf("Linked a batch of %d downloads", len(items))
+		}
+		detail := fmt.Sprintf("%d new library links", len(created))
+		if len(created) == 1 {
+			detail = "1 new library link"
+		}
+		database.Record("link", batch.ID, title, detail, "/history", false)
+	}
+	for i, r := range batch.Results {
+		if r.Failed > 0 {
+			database.Record("link", "", items[i].Source, fmt.Sprintf("Files that could not be linked · %d", r.Failed), "/link", true)
+		}
+	}
 	if hub != nil {
 		for _, row := range batch.Results {
 			hub.Broadcast(models.WSMessage{Type: "link:complete", Data: row})

@@ -2,11 +2,13 @@ package qbit
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +22,7 @@ type Client struct {
 	username string
 	password string
 	client   *http.Client
+	addMu    sync.Mutex
 	mu       sync.Mutex
 	loggedIn bool
 }
@@ -113,15 +116,18 @@ func (c *Client) listTorrents(category string, retry bool) ([]models.TorrentStat
 		return nil, fmt.Errorf("qBittorrent returned status %d", resp.StatusCode)
 	}
 	var raw []struct {
-		Name     string  `json:"name"`
-		Hash     string  `json:"hash"`
-		State    string  `json:"state"`
-		Progress float64 `json:"progress"`
-		DLSpeed  int64   `json:"dlspeed"`
-		ULSpeed  int64   `json:"upspeed"`
-		Size     int64   `json:"size"`
-		ETA      int     `json:"eta"`
-		Ratio    float64 `json:"ratio"`
+		ContentPath string  `json:"content_path"`
+		Category    string  `json:"category"`
+		Tags        string  `json:"tags"`
+		Name        string  `json:"name"`
+		Hash        string  `json:"hash"`
+		State       string  `json:"state"`
+		Progress    float64 `json:"progress"`
+		DLSpeed     int64   `json:"dlspeed"`
+		ULSpeed     int64   `json:"upspeed"`
+		Size        int64   `json:"size"`
+		ETA         int     `json:"eta"`
+		Ratio       float64 `json:"ratio"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
@@ -131,6 +137,7 @@ func (c *Client) listTorrents(category string, retry bool) ([]models.TorrentStat
 	torrents := make([]models.TorrentStatus, len(raw))
 	for i, t := range raw {
 		torrents[i] = models.TorrentStatus{
+			ContentPath: t.ContentPath, Category: t.Category, Tags: t.Tags,
 			Name:     t.Name,
 			Hash:     t.Hash,
 			State:    t.State,
@@ -146,106 +153,139 @@ func (c *Client) listTorrents(category string, retry bool) ([]models.TorrentStat
 	return torrents, nil
 }
 
-// AddMagnet adds a magnet link to qBittorrent.
-func (c *Client) AddMagnet(magnet, category, savePath string) error {
-	if err := c.ensureLoggedIn(); err != nil {
-		return err
-	}
+var hashPattern = regexp.MustCompile(`(?i)^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
+var ErrDuplicate = errors.New("already in qBittorrent")
+var errUnsupported = errors.New("unsupported qBittorrent method")
 
-	data := url.Values{
-		"urls": {magnet},
+func ValidHash(hash string) bool { return hashPattern.MatchString(hash) }
+
+func MagnetHash(link string) string {
+	u, err := url.Parse(link)
+	if err == nil && u.Scheme == "magnet" {
+		for _, xt := range u.Query()["xt"] {
+			hash, ok := strings.CutPrefix(strings.ToLower(xt), "urn:btih:")
+			if ok && ValidHash(hash) {
+				return hash
+			}
+		}
 	}
+	return ""
+}
+
+func (c *Client) post(method string, data url.Values) ([]byte, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		resp, err := c.client.PostForm(c.baseURL+"/api/v2/torrents/"+method, data)
+		if err != nil {
+			return nil, fmt.Errorf("qBittorrent %s request failed: %w", method, err)
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == 403 && attempt == 0 {
+			if err := c.Login(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if resp.StatusCode == 404 || resp.StatusCode == 405 {
+			return nil, errUnsupported
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("qBittorrent %s returned status %d", method, resp.StatusCode)
+		}
+		if strings.EqualFold(strings.TrimSpace(string(body)), "Fails.") {
+			return nil, fmt.Errorf("qBittorrent rejected %s", method)
+		}
+		return body, nil
+	}
+	return nil, fmt.Errorf("qBittorrent authentication failed")
+}
+
+// Serialize duplicate checks with submissions, including manual adds and RSS.
+func (c *Client) Add(link, category, savePath, hash, tag string) (string, error) {
+	c.addMu.Lock()
+	defer c.addMu.Unlock()
+	if hash == "" {
+		hash = MagnetHash(link)
+	}
+	if hash != "" {
+		if !ValidHash(hash) {
+			return "", fmt.Errorf("invalid torrent identifier")
+		}
+		all, err := c.ListTorrents("")
+		if err != nil {
+			return "", err
+		}
+		for _, t := range all {
+			if strings.EqualFold(hash, t.Hash) {
+				return hash, ErrDuplicate
+			}
+		}
+	}
+	data := url.Values{"urls": {link}}
 	if category != "" {
 		data.Set("category", category)
 	}
 	if savePath != "" {
 		data.Set("savepath", savePath)
 	}
-
-	resp, err := c.client.PostForm(c.baseURL+"/api/v2/torrents/add", data)
+	if tag != "" {
+		data.Set("tags", tag)
+	}
+	body, err := c.post("add", data)
 	if err != nil {
-		return fmt.Errorf("qbit add: %w", err)
+		return "", err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("qbit add failed: %s (status %d)", string(body), resp.StatusCode)
+	value := strings.TrimSpace(string(body))
+	if value == "" || value == "Ok." {
+		return hash, nil
 	}
-
-	return nil
+	var added struct {
+		IDs     []string `json:"added_torrent_ids"`
+		Success int      `json:"success_count"`
+		Pending int      `json:"pending_count"`
+	}
+	if json.Unmarshal(body, &added) != nil || added.Success+added.Pending == 0 {
+		return "", fmt.Errorf("qBittorrent did not accept the download")
+	}
+	if len(added.IDs) == 1 && ValidHash(added.IDs[0]) {
+		return strings.ToLower(added.IDs[0]), nil
+	}
+	return hash, nil
 }
 
-// GetTorrent returns info for a single torrent by hash.
-func (c *Client) GetTorrent(hash string) (*models.TorrentStatus, error) {
-	if err := c.ensureLoggedIn(); err != nil {
-		return nil, err
+func (c *Client) Control(hash, action string) error {
+	if !ValidHash(hash) {
+		return fmt.Errorf("select one torrent")
 	}
-
-	params := url.Values{"hashes": {hash}}
-	resp, err := c.client.Get(c.baseURL + "/api/v2/torrents/info?" + params.Encode())
-	if err != nil {
-		return nil, fmt.Errorf("qbit get torrent: %w", err)
+	var method string
+	switch action {
+	case "pause":
+		method = "stop"
+	case "resume":
+		method = "start"
+	default:
+		return fmt.Errorf("invalid torrent action")
 	}
-	defer resp.Body.Close()
-
-	var raw []struct {
-		Name     string  `json:"name"`
-		Hash     string  `json:"hash"`
-		State    string  `json:"state"`
-		Progress float64 `json:"progress"`
-		DLSpeed  int64   `json:"dlspeed"`
-		ULSpeed  int64   `json:"upspeed"`
-		Size     int64   `json:"size"`
-		ETA      int     `json:"eta"`
-		Ratio    float64 `json:"ratio"`
+	data := url.Values{"hashes": {hash}}
+	_, err := c.post(method, data)
+	if errors.Is(err, errUnsupported) {
+		_, err = c.post(action, data)
 	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return nil, fmt.Errorf("qbit decode: %w", err)
-	}
-
-	if len(raw) == 0 {
-		return nil, fmt.Errorf("torrent not found: %s", hash)
-	}
-
-	t := raw[0]
-	return &models.TorrentStatus{
-		Name:     t.Name,
-		Hash:     t.Hash,
-		State:    t.State,
-		Progress: t.Progress,
-		DLSpeed:  t.DLSpeed,
-		ULSpeed:  t.ULSpeed,
-		Size:     t.Size,
-		ETA:      t.ETA,
-		Ratio:    t.Ratio,
-	}, nil
+	return err
 }
 
-// DeleteTorrent deletes a torrent by hash. If deleteFiles is true, also removes downloaded data.
 func (c *Client) DeleteTorrent(hash string, deleteFiles bool) error {
-	if err := c.ensureLoggedIn(); err != nil {
-		return err
+	if !ValidHash(hash) {
+		return fmt.Errorf("select one torrent")
 	}
-
-	deleteFlag := "false"
-	if deleteFiles {
-		deleteFlag = "true"
-	}
-
-	data := url.Values{
-		"hashes":      {hash},
-		"deleteFiles": {deleteFlag},
-	}
-
-	resp, err := c.client.PostForm(c.baseURL+"/api/v2/torrents/delete", data)
-	if err != nil {
-		return fmt.Errorf("qbit delete: %w", err)
-	}
-	defer resp.Body.Close()
-
-	return nil
+	_, err := c.post("delete", url.Values{"hashes": {hash}, "deleteFiles": {fmt.Sprint(deleteFiles)}})
+	return err
 }
 
 // IsConfigured returns true if qBittorrent URL is set.

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"link-anime/internal/database"
 	"link-anime/internal/linker"
 	"link-anime/internal/models"
 	"link-anime/internal/notify"
@@ -107,11 +108,13 @@ func (s *Server) ScheduleShokoImport() {
 		if current == nil || current.ServerURL() != client.ServerURL() {
 			return
 		}
-		err := current.ImportNewFiles()
+		err := s.queueImport(current)
 		if err != nil {
 			log.Printf("[shoko] Import new files failed: %v", err)
 		}
-		s.Hub.Broadcast(models.WSMessage{Type: "shoko_import", Data: map[string]bool{"queued": err == nil}})
+		if s.Hub != nil {
+			s.Hub.Broadcast(models.WSMessage{Type: "shoko_import", Data: map[string]bool{"queued": err == nil}})
+		}
 	})
 }
 
@@ -232,6 +235,7 @@ func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) notifyRemoval(title string, removed int) {
+	database.Record("link", "", title, fmt.Sprintf("Removed %d library links", removed), "/history", false)
 	if notifier := s.Notifier.Load(); notifier != nil {
 		notifier.Send(title, "Removed hardlinks from library", []notify.Field{{Name: "Files", Value: fmt.Sprint(removed)}}, "red")
 	}

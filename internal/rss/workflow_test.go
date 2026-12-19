@@ -1,0 +1,258 @@
+package rss
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"link-anime/internal/database"
+	"link-anime/internal/models"
+	"link-anime/internal/qbit"
+)
+
+func fixture(t *testing.T, client *qbit.Client) (*Poller, models.RSSRule) {
+	t.Helper()
+	root := t.TempDir()
+	if err := database.Init(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Close)
+	p := NewPoller(nil, func() *qbit.Client { return client }, 0)
+	p.MediaDir = func() string { return root }
+	p.Category = func() string { return "anime" }
+	r := models.RSSRule{Name: "Weekly", Enabled: true, MediaType: "series", Query: "Harbor", ShowName: "Harbor", Season: 1, MinSeeders: 2, Approval: true, AutoLink: true}
+	if err := CreateRule(&r); err != nil {
+		t.Fatal(err)
+	}
+	return p, r
+}
+func release(group, quality string, n, seeders int) models.NyaaResult {
+	return models.NyaaResult{Title: fmt.Sprintf("[%s] Harbor - %02d [%s].mkv", group, n, quality), Seeders: seeders, Magnet: "https://nyaa.si/download/1234.torrent"}
+}
+func TestPreferences(t *testing.T) {
+	p, r := fixture(t, nil)
+	r.Groups = "Alpha, Beta"
+	r.Resolution = "1080p, 720p"
+	r.Approval = false
+	if err := UpdateRule(&r); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(p.MediaDir(), "Harbor", "Season 01")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Harbor S01E10.mkv"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	candidates := []models.NyaaResult{
+		release("Beta", "1080p", 1, 100), release("Alpha", "720p", 1, 80), release("Alpha", "1080p", 1, 4),
+		release("Alpha", "1080p", 10, 8), release("NoMatch", "1080p", 2, 3), release("Alpha", "1080p", 3, 1),
+		release("Alpha", "480p", 4, 10),
+	}
+	plan, err := p.Preview(r, candidates)
+	if err != nil || len(plan) != 7 || plan[0].Action != "queue" || plan[0].Title != candidates[2].Title {
+		t.Fatal(plan, err)
+	}
+	for _, d := range plan[1:] {
+		if d.Action != "skip" || d.Reason == "" {
+			t.Fatal(d)
+		}
+	}
+	if rows, _ := ListMatches(0, 0); len(rows) != 0 {
+		t.Fatal("preview mutated matches")
+	}
+	for i := 0; i < 2; i++ {
+		if err := p.process(r, candidates); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := ListMatches(0, 0)
+	if err != nil || len(rows) != 1 || rows[0].Status != "pending" {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestApproveRetryAndRenamedCompletion(t *testing.T) {
+	var adds atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			w.WriteHeader(204)
+		case "/api/v2/torrents/info":
+			fmt.Fprint(w, "[]")
+		case "/api/v2/torrents/add":
+			if r.FormValue("category") != "anime" {
+				t.Error("wrong category")
+			}
+			if adds.Add(1) == 1 {
+				fmt.Fprint(w, "Fails.")
+			} else {
+				w.WriteHeader(202)
+				fmt.Fprint(w, `{"pending_count":1}`)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := qbit.New(server.URL, "", "")
+	p, r := fixture(t, client)
+	item := release("Alpha", "1080p", 7, 20)
+	item.InfoHash = strings.Repeat("a", 40)
+	if err := p.process(r, []models.NyaaResult{item}); err != nil || adds.Load() != 0 {
+		t.Fatal("approval bypassed", err)
+	}
+	state := func(want string) models.RSSMatch {
+		t.Helper()
+		rows, err := ListMatches(r.ID, 0)
+		if err != nil || len(rows) != 1 || rows[0].Status != want {
+			t.Fatal(rows, want, err)
+		}
+		return rows[0]
+	}
+	m := state("pending")
+	if err := p.Act(m.ID, "pending", "approve"); err != nil {
+		t.Fatal(err)
+	}
+	state("failed")
+	events, err := database.Events(0, true, "rss", 20)
+	if err != nil || len(events) != 1 || events[0].MatchID != m.ID || events[0].MatchStatus != "failed" {
+		t.Fatal(events, err)
+	}
+	if err := p.Act(m.ID, "pending", "approve"); err == nil {
+		t.Fatal("accepted stale approval")
+	}
+	if err := p.Act(m.ID, "failed", "retry"); err != nil {
+		t.Fatal(err)
+	}
+	state("queued")
+	renamed := []models.TorrentStatus{{Hash: item.InfoHash, Name: "Renamed.mkv"}}
+	AttachTitles(renamed)
+	if renamed[0].ReleaseTitle != item.Title {
+		t.Fatal("lost RSS title", renamed)
+	}
+	if adds.Load() != 2 {
+		t.Fatal("wrong submission count")
+	}
+	if err := p.process(r, []models.NyaaResult{release("Other", "720p", 7, 8)}); err != nil {
+		t.Fatal(err)
+	}
+	state("queued")
+	completed := models.TorrentStatus{Progress: 1, State: "stalledUP", Name: item.Title, ContentPath: "/complete/actual.mkv", Hash: strings.Repeat("f", 40)}
+	p.Reconcile([]models.TorrentStatus{completed})
+	state("queued")
+	completed.Hash = item.InfoHash
+	completed.Name = "Renamed"
+	completed.State = "checkingUP"
+	p.Reconcile([]models.TorrentStatus{completed})
+	state("downloading")
+	// A fresh poller has no in-memory download history.
+	p = NewPoller(nil, func() *qbit.Client { return client }, 0)
+	calls := 0
+	p.Link = func(rule models.RSSRule, source string) error {
+		calls++
+		if source != "actual.mkv" || rule.ID != r.ID {
+			t.Fatal(source, rule.ID)
+		}
+		if calls == 1 {
+			return errors.New("destination conflict")
+		}
+		return nil
+	}
+	completed.State = "stalledUP"
+	p.Reconcile([]models.TorrentStatus{completed})
+	state("link_failed")
+	p.Reconcile([]models.TorrentStatus{completed})
+	if calls != 1 {
+		t.Fatal("silent link retry")
+	}
+	if err := p.finish(state("link_failed"), r, completed, true); err != nil {
+		t.Fatal(err)
+	}
+	p.Reconcile([]models.TorrentStatus{completed})
+	state("linked")
+	alerts, err := database.Events(0, true, "rss", 20)
+	if err != nil || len(alerts) != 0 || calls != 2 {
+		t.Fatal(alerts, err, calls)
+	}
+}
+func TestEpisodeNumbers(t *testing.T) {
+	for title, want := range map[string]int{"Title S01E01.mkv": 1, "Title - 05v2 [1080p]": 5, "Title 2024": 0, "Title - 01-12": 0, "02.mkv": 2, "[Group] Something S01E123.mkv": 123, "Title E0001": 1} {
+		if got := EpisodeNumber(title); got != want {
+			t.Errorf("%s = %d, want %d", title, got, want)
+		}
+	}
+}
+
+func TestReviewAndDismiss(t *testing.T) {
+	p, r := fixture(t, nil)
+	r.Approval = false
+	if err := UpdateRule(&r); err != nil {
+		t.Fatal(err)
+	}
+	item := release("Alpha", "1080p", 1, 5)
+	item.Title = "Harbor - 01-12 [1080p]"
+	plan, err := p.Preview(r, []models.NyaaResult{item})
+	if err != nil || len(plan) != 1 || plan[0].Action != "review" {
+		t.Fatal(plan, err)
+	}
+	if err := p.process(r, []models.NyaaResult{item}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ListMatches(r.ID, 1)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	if err := p.Act(rows[0].ID, "pending", "dismiss"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.process(r, []models.NyaaResult{item}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := ListMatches(r.ID, 0); err != nil || len(rows) != 1 || rows[0].Status != "dismissed" {
+		t.Fatal(rows, err)
+	}
+	if err := ClearMatches(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.process(r, []models.NyaaResult{item}); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteRule(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if events, err := database.Events(0, true, "rss", 20); err != nil || len(events) != 0 {
+		t.Fatal(events, err)
+	}
+}
+
+func TestNoReplayingHistoricalSubmissions(t *testing.T) {
+	dir := t.TempDir()
+	if err := database.Init(dir); err != nil {
+		t.Fatal(err)
+	}
+	r := models.RSSRule{Enabled: true, AutoLink: true}
+	if err := CreateRule(&r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec("INSERT INTO rss_matches(rule_id,title,torrent_name,status,hash) VALUES(?,?,?,'downloaded','old')", r.ID, "A", "A"); err != nil {
+		t.Fatal(err)
+	}
+	database.Close()
+	if err := database.Init(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	p := NewPoller(nil, nil, 0)
+	p.Link = func(models.RSSRule, string) error { t.Fatal("replayed earlier release"); return nil }
+	p.Reconcile([]models.TorrentStatus{{Hash: strings.Repeat("a", 40), Name: "A", Progress: 1, State: "uploading"}})
+	if rows, err := ListMatches(r.ID, 0); err != nil || len(rows) != 1 || rows[0].Status != "legacy" {
+		t.Fatal(rows, err)
+	}
+}

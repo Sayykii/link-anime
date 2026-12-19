@@ -72,8 +72,7 @@ func main() {
 	poller := rss.NewPoller(hub, server.Qbit.Load, 15*time.Minute)
 	poller.MediaDir = func() string { return settingOr("media_dir", cfg.MediaDir) }
 	poller.MoviesDir = func() string { return settingOr("movies_dir", cfg.MoviesDir) }
-	poller.Start()
-	defer poller.Stop()
+	poller.Category = func() string { return settingOr("qbit_category", cfg.QbitCategory) }
 	server.Poller = poller
 
 	// Create download monitor (polls qBit every 5s, broadcasts progress via WS)
@@ -98,7 +97,10 @@ func main() {
 		MoviesDir:   func() string { return settingOr("movies_dir", cfg.MoviesDir) },
 		ShokoScan:   server.ScheduleShokoImport,
 	}
-	dlMonitor.OnComplete = autoLinker.HandleCompletion
+	poller.Link = autoLinker.Link
+	dlMonitor.OnSnapshot = poller.Reconcile
+	poller.Start()
+	defer poller.Stop()
 	dlMonitor.Start()
 	defer dlMonitor.Stop()
 

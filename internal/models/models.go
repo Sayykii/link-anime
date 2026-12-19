@@ -154,19 +154,24 @@ type LinkProgress struct {
 
 // TorrentStatus represents a torrent in qBittorrent.
 type TorrentStatus struct {
-	Name     string  `json:"name"`
-	Hash     string  `json:"hash"`
-	State    string  `json:"state"`
-	Progress float64 `json:"progress"`
-	DLSpeed  int64   `json:"dlSpeed"`
-	ULSpeed  int64   `json:"ulSpeed"`
-	Size     int64   `json:"size"`
-	ETA      int     `json:"eta"`
-	Ratio    float64 `json:"ratio"`
+	ReleaseTitle string  `json:"releaseTitle,omitempty"`
+	Tags         string  `json:"-"`
+	ContentPath  string  `json:"-"`
+	Category     string  `json:"-"`
+	Name         string  `json:"name"`
+	Hash         string  `json:"hash"`
+	State        string  `json:"state"`
+	Progress     float64 `json:"progress"`
+	DLSpeed      int64   `json:"dlSpeed"`
+	ULSpeed      int64   `json:"ulSpeed"`
+	Size         int64   `json:"size"`
+	ETA          int     `json:"eta"`
+	Ratio        float64 `json:"ratio"`
 }
 
 // NyaaResult represents a search result from Nyaa.
 type NyaaResult struct {
+	InfoHash string `json:"infoHash,omitempty"`
 	Title    string `json:"title"`
 	Magnet   string `json:"magnet"`
 	Size     string `json:"size"`
@@ -176,6 +181,7 @@ type NyaaResult struct {
 
 // RSSRule defines an auto-download rule.
 type RSSRule struct {
+	Approval   bool       `json:"approval"`
 	ID         int64      `json:"id"`
 	Name       string     `json:"name"`
 	Query      string     `json:"query"`
@@ -216,12 +222,17 @@ type TorrentProgress struct {
 
 // RSSMatch records a torrent matched by an RSS rule.
 type RSSMatch struct {
+	Changed     int64     `json:"-"`
+	InfoHash    string    `json:"infoHash"`
+	Reason      string    `json:"reason"`
+	URL         string    `json:"-"`
+	EpisodeKey  string    `json:"-"`
 	ID          int64     `json:"id"`
 	RuleID      int64     `json:"ruleId"`
 	Title       string    `json:"title"`
 	Hash        string    `json:"hash"`
 	TorrentName string    `json:"torrentName,omitempty"` // qBit torrent name for auto-link matching
 	Matched     time.Time `json:"matched"`
-	Status      string    `json:"status"`             // "downloaded", "linked", "failed"
+	Status      string    `json:"status"`
 	RuleName    string    `json:"ruleName,omitempty"` // populated by join queries
 }

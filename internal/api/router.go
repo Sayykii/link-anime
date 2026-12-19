@@ -28,8 +28,10 @@ type Server struct {
 	Notifier atomic.Pointer[notify.Notifier]
 	Poller   *rss.Poller
 
-	importMu    sync.Mutex
-	importTimer *time.Timer
+	importMu         sync.Mutex
+	importTimer      *time.Timer
+	verification     *time.Timer
+	importGeneration int64
 }
 
 // NewRouter creates the chi router with all routes and middleware.
@@ -95,6 +97,10 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 
 			// qBittorrent
 			r.Get("/qbit/torrents", s.handleQbitTorrents)
+			r.Get("/activity", s.handleActivity)
+			r.Post("/activity/dismiss", s.handleDismiss)
+			r.Post("/qbit/control", s.handleQbitControl)
+			r.Post("/rss/matches/action", s.handleRSSAction)
 			r.Post("/qbit/add", s.handleQbitAdd)
 			r.Delete("/qbit/delete", s.handleQbitDelete)
 			r.Get("/qbit/test", s.handleQbitTest)
@@ -104,6 +110,11 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 			r.Get("/nyaa/search", s.handleNyaaSearch)
 
 			// Shoko
+			r.Get("/shoko/gaps", s.handleGaps)
+			r.Get("/shoko/review", s.handleReview)
+			r.Post("/shoko/correct", s.handleCorrect)
+			r.Get("/shoko/import", s.handleImportStatus)
+			r.Post("/shoko/import", s.handleImport)
 			r.Post("/shoko/scan", s.handleShokoScan)
 			r.Get("/shoko/test", s.handleShokoTest)
 			r.Post("/shoko/test", s.handleShokoTest)
