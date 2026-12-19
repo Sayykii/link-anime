@@ -163,7 +163,7 @@ const noun = computed(() => (props.mediaType === 'series' ? 'series' : 'movie'))
               <div v-if="show.seasons.length" class="mt-1 flex flex-wrap gap-1">
                 <Badge
                   v-for="season in show.seasons"
-                  :key="season.number"
+                  :key="season.path"
                   variant="outline"
                   class="px-1.5 py-0 text-[10px]"
                 >

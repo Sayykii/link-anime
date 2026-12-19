@@ -1,9 +1,11 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 
+	"link-anime/internal/models"
 	"link-anime/internal/scanner"
 	"link-anime/internal/shoko"
 
@@ -11,7 +13,8 @@ import (
 )
 
 func (s *Server) handleShokoSeries(w http.ResponseWriter, r *http.Request) {
-	if s.Shoko == nil || !s.Shoko.IsConfigured() {
+	client := s.Shoko.Load()
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "Shoko not configured", http.StatusBadRequest)
 		return
 	}
@@ -25,7 +28,7 @@ func (s *Server) handleShokoSeries(w http.ResponseWriter, r *http.Request) {
 		pageSize = 50
 	}
 
-	series, total, err := s.Shoko.GetSeries(page, pageSize)
+	series, total, err := client.GetSeries(page, pageSize)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -38,7 +41,8 @@ func (s *Server) handleShokoSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShokoSeriesSearch(w http.ResponseWriter, r *http.Request) {
-	if s.Shoko == nil || !s.Shoko.IsConfigured() {
+	client := s.Shoko.Load()
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "Shoko not configured", http.StatusBadRequest)
 		return
 	}
@@ -49,7 +53,7 @@ func (s *Server) handleShokoSeriesSearch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	results, err := s.Shoko.SearchSeries(query)
+	results, err := client.SearchSeries(query)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -64,7 +68,8 @@ func (s *Server) handleShokoSeriesSearch(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleShokoSeriesDetail(w http.ResponseWriter, r *http.Request) {
-	if s.Shoko == nil || !s.Shoko.IsConfigured() {
+	client := s.Shoko.Load()
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "Shoko not configured", http.StatusBadRequest)
 		return
 	}
@@ -75,7 +80,7 @@ func (s *Server) handleShokoSeriesDetail(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	series, err := s.Shoko.GetSeriesDetails(id)
+	series, err := client.GetSeriesDetails(id)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -85,7 +90,8 @@ func (s *Server) handleShokoSeriesDetail(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleShokoSeriesEpisodes(w http.ResponseWriter, r *http.Request) {
-	if s.Shoko == nil || !s.Shoko.IsConfigured() {
+	client := s.Shoko.Load()
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "Shoko not configured", http.StatusBadRequest)
 		return
 	}
@@ -98,7 +104,7 @@ func (s *Server) handleShokoSeriesEpisodes(w http.ResponseWriter, r *http.Reques
 
 	includeMissing := r.URL.Query().Get("includeMissing") == "true"
 
-	episodes, err := s.Shoko.GetSeriesEpisodes(id, includeMissing)
+	episodes, err := client.GetSeriesEpisodes(id, includeMissing)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -113,7 +119,8 @@ func (s *Server) handleShokoSeriesEpisodes(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleShokoDashboard(w http.ResponseWriter, r *http.Request) {
-	if s.Shoko == nil || !s.Shoko.IsConfigured() {
+	client := s.Shoko.Load()
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "Shoko not configured", http.StatusBadRequest)
 		return
 	}
@@ -128,38 +135,42 @@ func (s *Server) handleShokoDashboard(w http.ResponseWriter, r *http.Request) {
 	ch := make(chan result, 4)
 
 	go func() {
-		stats, err := s.Shoko.GetDashboardStats()
+		stats, err := client.GetDashboardStats()
 		ch <- result{"stats", stats, err}
 	}()
 	go func() {
-		recent, err := s.Shoko.GetRecentlyAddedEpisodes(10)
+		recent, err := client.GetRecentlyAddedEpisodes(10)
 		ch <- result{"recentlyAdded", recent, err}
 	}()
 	go func() {
-		cw, err := s.Shoko.GetContinueWatching(10)
+		cw, err := client.GetContinueWatching(10)
 		ch <- result{"continueWatching", cw, err}
 	}()
 	go func() {
-		cal, err := s.Shoko.GetCalendar(7)
+		cal, err := client.GetCalendar(7)
 		ch <- result{"calendar", cal, err}
 	}()
 
 	data := map[string]interface{}{}
+	unavailable := []string{}
 	for i := 0; i < 4; i++ {
 		r := <-ch
 		if r.err != nil {
 			// Don't fail the whole response if one section errors
 			data[r.key] = nil
+			unavailable = append(unavailable, r.key)
 		} else {
 			data[r.key] = r.val
 		}
 	}
 
+	data["unavailable"] = unavailable
 	jsonOK(w, data)
 }
 
 func (s *Server) handleShokoFolderMap(w http.ResponseWriter, r *http.Request) {
-	if s.Shoko == nil || !s.Shoko.IsConfigured() {
+	client := s.Shoko.Load()
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "Shoko not configured", http.StatusBadRequest)
 		return
 	}
@@ -183,7 +194,7 @@ func (s *Server) handleShokoFolderMap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	seriesMap, err := s.Shoko.GetFolderSeriesMap(folderNames)
+	seriesMap, err := client.GetFolderSeriesMap(folderNames)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -193,7 +204,8 @@ func (s *Server) handleShokoFolderMap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShokoImage(w http.ResponseWriter, r *http.Request) {
-	if s.Shoko == nil || !s.Shoko.IsConfigured() {
+	client := s.Shoko.Load()
+	if client == nil || !client.IsConfigured() {
 		http.Error(w, "Shoko not configured", http.StatusBadRequest)
 		return
 	}
@@ -201,7 +213,7 @@ func (s *Server) handleShokoImage(w http.ResponseWriter, r *http.Request) {
 	// Shoko 6 addresses every image by its GUID.
 	uid := chi.URLParam(r, "id")
 
-	data, contentType, err := s.Shoko.GetImage(uid)
+	data, contentType, err := client.GetImage(uid)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -210,4 +222,31 @@ func (s *Server) handleShokoImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=86400") // cache 24h
 	w.Write(data)
+}
+
+// POST tests a draft in isolation. GET checks the running configuration.
+func (s *Server) handleShokoTest(w http.ResponseWriter, r *http.Request) {
+	client := s.Shoko.Load()
+	if r.Method == http.MethodPost {
+		var req models.Settings
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonError(w, "invalid request", 400)
+			return
+		}
+		client = newShokoClient(req.ShokoURL, req.ShokoAPIKey)
+	}
+	if client == nil || !client.IsConfigured() {
+		jsonError(w, "Enter the Shoko server URL", 400)
+		return
+	}
+	version, err := client.TestConnection()
+	if err != nil {
+		message := err.Error()
+		if version != "" {
+			message = "Shoko " + version + " · " + message
+		}
+		jsonError(w, message, http.StatusBadGateway)
+		return
+	}
+	jsonOK(w, map[string]any{"ok": true, "version": version})
 }

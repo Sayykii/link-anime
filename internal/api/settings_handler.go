@@ -54,6 +54,10 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Only update qbit password if it's not the masked value
+	if req.QbitURL != "" && req.QbitPass == "********" && req.QbitURL != settingOr("qbit_url", s.Config.QbitURL) {
+		jsonError(w, "Enter the password for the new qBittorrent URL", 400)
+		return
+	}
 	if req.QbitPass != "" && req.QbitPass != "********" {
 		pairs["qbit_pass"] = req.QbitPass
 	}
@@ -129,21 +133,24 @@ func (s *Server) ReinitClients() {
 	qbitPass := settingOr("qbit_pass", s.Config.QbitPass)
 
 	if qbitURL != "" {
-		s.Qbit = newQbitClient(qbitURL, qbitUser, qbitPass)
+		s.Qbit.Store(newQbitClient(qbitURL, qbitUser, qbitPass))
 		log.Printf("[settings] qBit client re-initialized: %s", qbitURL)
+	} else {
+		s.Qbit.Store(nil)
 	}
 
 	shokoURL := settingOr("shoko_url", s.Config.ShokoURL)
 	shokoKey := settingOr("shoko_apikey", s.Config.ShokoAPIKey)
 	if shokoURL != "" {
-		s.Shoko = newShokoClient(shokoURL, shokoKey)
+		s.Shoko.Store(newShokoClient(shokoURL, shokoKey))
 		log.Printf("[settings] Shoko client re-initialized: url=%s apikey=%v", shokoURL, shokoKey != "")
 	} else {
+		s.Shoko.Store(nil)
 		log.Printf("[settings] Shoko not configured (no URL)")
 	}
 
 	notifyURL := settingOr("notify_url", s.Config.NotifyURL)
-	s.Notifier = newNotifier(notifyURL)
+	s.Notifier.Store(newNotifier(notifyURL))
 }
 
 func settingOr(key, fallback string) string {

@@ -1,6 +1,6 @@
 import type { LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
 
-class ApiError extends Error {
+export class ApiError extends Error {
   status: number
   constructor(message: string, status: number) {
     super(message)
@@ -84,14 +84,14 @@ export function useApi() {
     getQbitTorrents: (category?: string) => request<TorrentStatus[]>('GET', `/qbit/torrents${category ? `?category=${encodeURIComponent(category)}` : ''}`),
     addQbitTorrent: (magnet: string, category?: string) => request<{ ok: boolean }>('POST', '/qbit/add', { magnet, category }),
     deleteQbitTorrent: (hash: string, deleteFiles = false) => request<{ ok: boolean }>('DELETE', '/qbit/delete', { hash, deleteFiles }),
-    testQbit: () => request<{ ok: boolean }>('GET', '/qbit/test'),
+    testQbit: ({ qbitUrl, qbitUser, qbitPass }: Settings) => request<{ ok: boolean }>('POST', '/qbit/test', { qbitUrl, qbitUser, qbitPass }),
 
     // Nyaa
     searchNyaa: (q: string, filter?: string) => request<NyaaResult[]>('GET', `/nyaa/search?q=${encodeURIComponent(q)}${filter ? `&filter=${filter}` : ''}`),
 
     // Shoko
     shokoScan: () => request<{ ok: boolean }>('POST', '/shoko/scan'),
-    testShoko: () => request<{ ok: boolean }>('GET', '/shoko/test'),
+    testShoko: ({ shokoUrl, shokoApiKey }: Settings) => request<{ version: string }>('POST', '/shoko/test', { shokoUrl, shokoApiKey }),
     shokoDashboard: () => request<ShokoDashboard>('GET', '/shoko/dashboard'),
     shokoSeries: (page = 1, pageSize = 50) => request<{ series: ShokoSeries[]; total: number }>('GET', `/shoko/series?page=${page}&pageSize=${pageSize}`),
     shokoSeriesSearch: (q: string) => request<ShokoSeries[]>('GET', `/shoko/series/search?q=${encodeURIComponent(q)}`),

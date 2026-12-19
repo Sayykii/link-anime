@@ -61,6 +61,7 @@ export interface HistoryEntry {
 }
 
 export interface ParseResult {
+  isEpisode: boolean
   name: string
   season: number | null
 }
@@ -216,7 +217,7 @@ export interface ShokoSeries {
   Sizes: ShokoSizes
   Size: number
   Description?: string
-  AirsOn?: Record<string, boolean>
+  AirsOn?: string[]
   Created: string
   Updated: string
   AniDB?: ShokoAniDB
@@ -278,6 +279,7 @@ export interface ShokoDashboardEpisode {
 }
 
 export interface ShokoDashboard {
+  unavailable: string[]
   stats: ShokoDashboardStats | null
   recentlyAdded: ShokoDashboardEpisode[] | null
   continueWatching: ShokoDashboardEpisode[] | null

@@ -40,7 +40,7 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Send notification
-	if s.Notifier != nil && result.Linked > 0 && !req.DryRun {
+	if notifier := s.Notifier.Load(); notifier != nil && result.Linked > 0 && !req.DryRun {
 		title := "Linked: " + req.Name
 		msg := ""
 		if req.Type == "series" {
@@ -48,20 +48,17 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 		} else {
 			msg = "Linked movie"
 		}
-		s.Notifier.Send(title, msg, []notify.Field{
+		notifier.Send(title, msg, []notify.Field{
 			{Name: "Files", Value: fmt.Sprintf("%d", result.Linked)},
 			{Name: "Size", Value: notify.FormatSize(result.Size)},
 		}, "green")
 	}
 
 	// Trigger Shoko to import new files (only processes files it hasn't seen yet)
-	log.Printf("[link] result: linked=%d skipped=%d failed=%d dryRun=%v shoko=%v shokoConfigured=%v",
-		result.Linked, result.Skipped, result.Failed, req.DryRun,
-		s.Shoko != nil, s.Shoko != nil && s.Shoko.IsConfigured())
-	if s.Shoko != nil && s.Shoko.IsConfigured() && result.Linked > 0 && !req.DryRun {
+	if client := s.Shoko.Load(); client != nil && client.IsConfigured() && result.Linked > 0 && !req.DryRun {
 		go func() {
 			log.Printf("[shoko] Triggering import of new files for: %s", req.Name)
-			if err := s.Shoko.ImportNewFiles(); err != nil {
+			if err := client.ImportNewFiles(); err != nil {
 				log.Printf("[shoko] Import new files failed: %v", err)
 			} else {
 				log.Printf("[shoko] Import new files triggered successfully")
@@ -132,19 +129,19 @@ func (s *Server) handleUnlink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Send notification
-	if s.Notifier != nil && result.Linked > 0 {
+	if notifier := s.Notifier.Load(); notifier != nil && result.Linked > 0 {
 		name := filepath.Base(req.Path)
 		title := "Unlinked: " + name
-		s.Notifier.Send(title, "Removed hardlinks from library", []notify.Field{
+		notifier.Send(title, "Removed hardlinks from library", []notify.Field{
 			{Name: "Files", Value: fmt.Sprintf("%d", result.Linked)},
 		}, "red")
 	}
 
 	// Trigger Shoko to rescan import folders (detect removed files)
-	if s.Shoko != nil && s.Shoko.IsConfigured() && result.Linked > 0 {
+	if client := s.Shoko.Load(); client != nil && client.IsConfigured() && result.Linked > 0 {
 		go func() {
 			log.Printf("[shoko] Triggering rescan after unlink: %s", filepath.Base(req.Path))
-			if err := s.Shoko.ScanAllManagedFolders(); err != nil {
+			if err := client.ScanAllManagedFolders(); err != nil {
 				log.Printf("[shoko] Scan all import folders failed: %v", err)
 			} else {
 				log.Printf("[shoko] Scan all import folders triggered successfully")
@@ -202,18 +199,18 @@ func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Send notification
-	if s.Notifier != nil && result.Linked > 0 {
+	if notifier := s.Notifier.Load(); notifier != nil && result.Linked > 0 {
 		title := "Undone: " + entry.ShowName
-		s.Notifier.Send(title, "Reverted linked files from library", []notify.Field{
+		notifier.Send(title, "Reverted linked files from library", []notify.Field{
 			{Name: "Files", Value: fmt.Sprintf("%d", result.Linked)},
 		}, "red")
 	}
 
 	// Trigger Shoko to rescan import folders (detect removed files)
-	if s.Shoko != nil && s.Shoko.IsConfigured() && result.Linked > 0 {
+	if client := s.Shoko.Load(); client != nil && client.IsConfigured() && result.Linked > 0 {
 		go func() {
 			log.Printf("[shoko] Triggering rescan after undo: %s", entry.ShowName)
-			if err := s.Shoko.ScanAllManagedFolders(); err != nil {
+			if err := client.ScanAllManagedFolders(); err != nil {
 				log.Printf("[shoko] Scan all import folders failed: %v", err)
 			} else {
 				log.Printf("[shoko] Scan all import folders triggered successfully")

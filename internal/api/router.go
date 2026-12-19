@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"link-anime/internal/auth"
 	"link-anime/internal/config"
@@ -20,9 +21,9 @@ import (
 type Server struct {
 	Config   *config.Config
 	Hub      *ws.Hub
-	Qbit     *qbit.Client
-	Shoko    *shoko.Client
-	Notifier *notify.Notifier
+	Qbit     atomic.Pointer[qbit.Client]
+	Shoko    atomic.Pointer[shoko.Client]
+	Notifier atomic.Pointer[notify.Notifier]
 	Poller   *rss.Poller
 }
 
@@ -84,6 +85,7 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 			r.Post("/qbit/add", s.handleQbitAdd)
 			r.Delete("/qbit/delete", s.handleQbitDelete)
 			r.Get("/qbit/test", s.handleQbitTest)
+			r.Post("/qbit/test", s.handleQbitTest)
 
 			// Nyaa
 			r.Get("/nyaa/search", s.handleNyaaSearch)
@@ -91,6 +93,7 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 			// Shoko
 			r.Post("/shoko/scan", s.handleShokoScan)
 			r.Get("/shoko/test", s.handleShokoTest)
+			r.Post("/shoko/test", s.handleShokoTest)
 			r.Get("/shoko/dashboard", s.handleShokoDashboard)
 			r.Get("/shoko/series", s.handleShokoSeries)
 			r.Get("/shoko/series/search", s.handleShokoSeriesSearch)

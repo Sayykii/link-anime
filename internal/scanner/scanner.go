@@ -37,12 +37,12 @@ func ScanLibrary(mediaDir string) ([]models.Show, error) {
 	entries, err := os.ReadDir(mediaDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return []models.Show{}, nil
 		}
 		return nil, fmt.Errorf("read media dir: %w", err)
 	}
 
-	var shows []models.Show
+	shows := []models.Show{}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -50,8 +50,9 @@ func ScanLibrary(mediaDir string) ([]models.Show, error) {
 
 		showPath := filepath.Join(mediaDir, entry.Name())
 		show := models.Show{
-			Name: entry.Name(),
-			Path: showPath,
+			Name:    entry.Name(),
+			Path:    showPath,
+			Seasons: []models.Season{},
 		}
 
 		// Scan seasons
@@ -104,12 +105,12 @@ func ScanMovies(moviesDir string) ([]models.Movie, error) {
 	entries, err := os.ReadDir(moviesDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return []models.Movie{}, nil
 		}
 		return nil, fmt.Errorf("read movies dir: %w", err)
 	}
 
-	var movies []models.Movie
+	movies := []models.Movie{}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -137,12 +138,12 @@ func ScanDownloads(downloadDir string) ([]models.DownloadItem, error) {
 	entries, err := os.ReadDir(downloadDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return []models.DownloadItem{}, nil
 		}
 		return nil, fmt.Errorf("read download dir: %w", err)
 	}
 
-	var items []models.DownloadItem
+	items := []models.DownloadItem{}
 	for _, entry := range entries {
 		fullPath := filepath.Join(downloadDir, entry.Name())
 
@@ -173,6 +174,7 @@ func ScanDownloads(downloadDir string) ([]models.DownloadItem, error) {
 				Name:       entry.Name(),
 				Path:       fullPath,
 				IsDir:      false,
+				Seasons:    []int{},
 				VideoCount: 1,
 				Size:       info.Size(),
 				Linked:     isFileLinked(fullPath),
@@ -258,6 +260,26 @@ func FindSeasonDirs(sourcePath string) map[int]string {
 	return result
 }
 
+// SeasonDestination reuses the spelling already present in the library.
+// Prefer the original default when a library already contains duplicates.
+func SeasonDestination(showDir string, number int) string {
+	defaultName := fmt.Sprintf("Season %d", number)
+	entries, _ := os.ReadDir(showDir)
+	name := ""
+	for _, entry := range entries {
+		if !entry.IsDir() || parseSeasonDir(entry.Name()) != number {
+			continue
+		}
+		if name == "" || entry.Name() == defaultName {
+			name = entry.Name()
+		}
+	}
+	if name == "" {
+		name = defaultName
+	}
+	return filepath.Join(showDir, name)
+}
+
 // CountVideosIn counts video files in a directory (recursively within that dir only for depth 1).
 func CountVideosIn(dir string) int {
 	return countVideos(dir)
@@ -313,7 +335,7 @@ func countVideosFlat(dir string) int {
 
 // collectVideos walks a directory and returns sorted video filenames (names only, not paths).
 func collectVideos(dir string) []string {
-	var files []string
+	files := []string{}
 	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil

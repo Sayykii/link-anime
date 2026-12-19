@@ -15,7 +15,7 @@ export const useLibraryStore = defineStore('library', () => {
   async function fetchShows() {
     loading.value = true
     try {
-      shows.value = await api.getShows()
+      shows.value = await api.getShows() ?? []
     } finally {
       loading.value = false
     }
@@ -24,7 +24,7 @@ export const useLibraryStore = defineStore('library', () => {
   async function fetchMovies() {
     loading.value = true
     try {
-      movies.value = await api.getMovies()
+      movies.value = await api.getMovies() ?? []
     } finally {
       loading.value = false
     }

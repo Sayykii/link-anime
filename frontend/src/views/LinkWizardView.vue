@@ -88,7 +88,7 @@ const collisions = computed(() => {
   const byFile = new Map<string, number[]>()
   previews.value.forEach((preview, index) => {
     if (!preview) return
-    for (const file of preview.files) {
+    for (const file of preview.files ?? []) {
       const indices = byFile.get(file) ?? []
       indices.push(index)
       byFile.set(file, indices)
@@ -123,11 +123,8 @@ onMounted(async () => {
     // ignore — destinations still render from the configured dirs once known
   }
 
-  try {
-    folderMap.value = await api.shokoFolderMap()
-  } catch {
-    // Shoko is optional; posters and existing-title hints are simply absent.
-  }
+  // Poster matching may scan the entire Shoko library. Never block a direct link.
+  api.shokoFolderMap().then(map => { folderMap.value = map }).catch(() => {})
 
   const sourceParam = route.query.source as string | undefined
   if (sourceParam && downloads.value.length) {
@@ -181,16 +178,20 @@ async function buildBatch(items: DownloadItem[]) {
     const rows = await Promise.all(items.map(async (source): Promise<BatchRow> => {
       let name = source.name
       let detectedSeason: number | null = null
+      let isEpisode = false
       try {
         const parsed = await api.parseRelease(source.name)
         if (parsed.name.trim()) name = parsed.name
         detectedSeason = parsed.season
+        isEpisode = parsed.isEpisode
       } catch {
         // Leave the raw source name; the Destinations step flags it for review.
       }
+      const detectedType = inferType(source, detectedSeason, isEpisode)
       return {
         source,
-        type: inferType(source, detectedSeason),
+        type: detectedType,
+        detectedType,
         name,
         season: detectedSeason ?? 1,
         detectedName: name,
@@ -236,7 +237,7 @@ function useDetected() {
     ...row,
     name: row.detectedName,
     season: row.detectedSeason ?? 1,
-    type: inferType(row.source, row.detectedSeason),
+    type: row.detectedType,
     selectedShowId: undefined,
   }))
   previews.value = []

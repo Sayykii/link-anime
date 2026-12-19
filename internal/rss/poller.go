@@ -27,13 +27,13 @@ type QbitGetter func() *qbit.Client
 
 // Poller periodically checks Nyaa RSS feeds for new matches.
 type Poller struct {
-	hub      *ws.Hub
-	getQbit  QbitGetter
-	interval time.Duration
-	stopCh   chan struct{}
-	mu       sync.Mutex
-	running  bool
-	MediaDir func() string
+	hub       *ws.Hub
+	getQbit   QbitGetter
+	interval  time.Duration
+	stopCh    chan struct{}
+	mu        sync.Mutex
+	running   bool
+	MediaDir  func() string
 	MoviesDir func() string
 }
 
@@ -278,7 +278,7 @@ func (p *Poller) episodeExistsInLibrary(rule models.RSSRule, episodeNum int) boo
 		if p.MediaDir == nil {
 			return false
 		}
-		destDir = filepath.Join(p.MediaDir(), rule.ShowName, fmt.Sprintf("Season %d", rule.Season))
+		destDir = scanner.SeasonDestination(filepath.Join(p.MediaDir(), rule.ShowName), rule.Season)
 	}
 
 	entries, err := os.ReadDir(destDir)

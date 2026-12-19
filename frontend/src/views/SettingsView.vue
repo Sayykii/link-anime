@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useApi } from '@/composables/useApi'
 import type { Settings } from '@/lib/types'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -32,6 +32,8 @@ const newPassword = ref('')
 const changingPassword = ref(false)
 const testingQbit = ref(false)
 const testingShoko = ref(false)
+const shokoVersion = ref('')
+watch(() => [settings.value.shokoUrl, settings.value.shokoApiKey], () => { shokoVersion.value = '' })
 const apiKey = ref('')
 const generatingKey = ref(false)
 
@@ -63,7 +65,7 @@ async function saveSettings() {
 async function testQbit() {
   testingQbit.value = true
   try {
-    await api.testQbit()
+    await api.testQbit(settings.value)
     toast.success('qBittorrent connection successful')
   } catch (e: unknown) {
     toast.error(e instanceof Error ? e.message : 'qBittorrent test failed')
@@ -75,8 +77,12 @@ async function testQbit() {
 async function testShoko() {
   testingShoko.value = true
   try {
-    await api.testShoko()
-    toast.success('Shoko connection successful')
+    shokoVersion.value = ''
+    const draft = { ...settings.value }
+    const { version } = await api.testShoko(draft)
+    if (draft.shokoUrl === settings.value.shokoUrl && draft.shokoApiKey === settings.value.shokoApiKey) {
+      shokoVersion.value = version
+    }
   } catch (e: unknown) {
     toast.error(e instanceof Error ? e.message : 'Shoko test failed')
   } finally {
@@ -200,7 +206,7 @@ async function changePassword() {
       <Card glass>
         <CardHeader>
           <CardTitle>Shoko Server</CardTitle>
-          <CardDescription>Trigger import scans after linking</CardDescription>
+          <CardDescription>Use an admin API key to import new files after linking.</CardDescription>
         </CardHeader>
         <CardContent class="space-y-4">
           <div class="space-y-2">
@@ -216,6 +222,9 @@ async function changePassword() {
             <TestTube v-else class="h-4 w-4" />
             {{ testingShoko ? 'Testing...' : 'Test Connection' }}
           </Button>
+          <p v-if="shokoVersion" role="status" class="text-sm text-emerald-700 dark:text-emerald-400">
+            Shoko {{ shokoVersion }} · Library and import access verified
+          </p>
         </CardContent>
       </Card>
 

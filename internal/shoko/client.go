@@ -7,14 +7,19 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Client is a Shoko Server API client.
 type Client struct {
-	baseURL string
-	apiKey  string
-	client  *http.Client
+	baseURL  string
+	apiKey   string
+	client   *http.Client
+	actionMu sync.Mutex
+	importID string
 }
 
 // New creates a new Shoko client.
@@ -55,27 +60,62 @@ func (c *Client) doRequest(method, path string, body interface{}) (*http.Respons
 	return c.client.Do(req)
 }
 
-// ImportNewFiles triggers Shoko to import only new/unrecognized files.
-// This is much faster than a full scan since it skips files Shoko already knows about.
-//
-// Shoko 6 replaced the old action endpoints with GUID-addressed actions, but
-// keeps this legacy route (GET /api/v3/Action/ImportNewFiles) working.
+const scheduledActions = "/api/v3/Action/Scheduled"
+
+// Shoko 6 exposes Import New Files as a scheduled action. Cache only a
+// successful lookup, so a temporary outage doesn't disable later imports.
+func (c *Client) importActionID() (string, error) {
+	c.actionMu.Lock()
+	defer c.actionMu.Unlock()
+	if c.importID != "" {
+		return c.importID, nil
+	}
+	resp, err := c.doRequest(http.MethodGet, scheduledActions, nil)
+	if err != nil {
+		return "", fmt.Errorf("list Shoko scheduled actions: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden {
+		return "", fmt.Errorf("Shoko imports require an admin API key")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("Shoko scheduled actions returned status %d", resp.StatusCode)
+	}
+	var actions []struct{ Name, ID string }
+	if err := json.NewDecoder(resp.Body).Decode(&actions); err != nil {
+		return "", fmt.Errorf("decode scheduled actions: %w", err)
+	}
+	for _, action := range actions {
+		if action.Name == "Import New Files" {
+			id, err := uuid.Parse(action.ID)
+			if err != nil || id == uuid.Nil {
+				return "", fmt.Errorf("invalid Shoko import action ID")
+			}
+			c.importID = id.String()
+			return c.importID, nil
+		}
+	}
+	return "", fmt.Errorf("Shoko did not list the Import New Files action")
+}
+
+// ImportNewFiles queues a scan for new files without running a full import.
 func (c *Client) ImportNewFiles() error {
 	if !c.IsConfigured() {
 		return fmt.Errorf("shoko not configured")
 	}
-
-	resp, err := c.doRequest("GET", "/api/v3/Action/ImportNewFiles", nil)
+	id, err := c.importActionID()
 	if err != nil {
-		return fmt.Errorf("shoko import new files: %w", err)
+		return err
+	}
+	resp, err := c.doRequest(http.MethodPost, scheduledActions+"/"+id, nil)
+	if err != nil {
+		return fmt.Errorf("queue Shoko import: %w", err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("shoko import new files failed (status %d): %s", resp.StatusCode, string(body))
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("Shoko import failed (status %d): %s", resp.StatusCode, body)
 	}
-
 	return nil
 }
 
@@ -140,9 +180,11 @@ func (c *Client) GetManagedFolders() ([]ManagedFolder, error) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("shoko get folders failed (status %d): %s", resp.StatusCode, string(body))
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return nil, fmt.Errorf("Shoko denied access to managed folders. Check the API key")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Shoko managed folders returned status %d", resp.StatusCode)
 	}
 
 	var folders []ManagedFolder
@@ -153,39 +195,30 @@ func (c *Client) GetManagedFolders() ([]ManagedFolder, error) {
 	return folders, nil
 }
 
-// TestConnection checks if the Shoko server is reachable and authenticated.
-func (c *Client) TestConnection() error {
+// TestConnection checks version, library access and import permission without running an import.
+func (c *Client) TestConnection() (string, error) {
 	if !c.IsConfigured() {
-		return fmt.Errorf("shoko not configured")
+		return "", fmt.Errorf("Shoko not configured")
 	}
-
-	// First check reachability
-	resp, err := c.doRequest("GET", "/api/v3/Init/Status", nil)
+	if strings.TrimSpace(c.apiKey) == "" {
+		return "", fmt.Errorf("enter a Shoko API key")
+	}
+	resp, err := c.doRequest(http.MethodGet, "/api/v3/Init/Version", nil)
 	if err != nil {
-		return fmt.Errorf("shoko connection: %w", err)
+		return "", fmt.Errorf("Shoko connection: %w", err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("shoko returned status %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("Shoko version check returned status %d", resp.StatusCode)
 	}
-
-	// Then verify auth works by hitting a protected endpoint
-	if c.apiKey != "" {
-		resp2, err := c.doRequest("GET", "/api/v3/ManagedFolder", nil)
-		if err != nil {
-			return fmt.Errorf("shoko auth check: %w", err)
-		}
-		defer resp2.Body.Close()
-
-		if resp2.StatusCode == 401 || resp2.StatusCode == 403 {
-			return fmt.Errorf("shoko auth failed: API key is invalid or expired")
-		}
-		if resp2.StatusCode >= 400 {
-			body, _ := io.ReadAll(resp2.Body)
-			return fmt.Errorf("shoko auth check failed (status %d): %s", resp2.StatusCode, string(body))
-		}
+	var info struct{ Server struct{ Version string } }
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil || info.Server.Version == "" {
+		return "", fmt.Errorf("expected a Shoko API v3 version response. Check the server URL")
 	}
-
-	return nil
+	version := info.Server.Version
+	if _, err := c.GetManagedFolders(); err != nil {
+		return version, err
+	}
+	_, err = c.importActionID()
+	return version, err
 }

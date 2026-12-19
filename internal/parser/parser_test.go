@@ -211,3 +211,29 @@ func TestParseReleaseName(t *testing.T) {
 		})
 	}
 }
+
+func TestLooseEpisodes(t *testing.T) {
+	for _, tc := range []struct {
+		release, name string
+		episode       bool
+	}{
+		{"[Group] Frieren - 02 [1080p].mkv", "Frieren", true},
+		{"[Group] Frieren - 03v2 (1080p) [ABCDEF12].mkv", "Frieren", true},
+		{"Show - 1122 [1080p].mkv", "Show", true},
+		{"Show.E05.1080p.mkv", "Show", true},
+		{"Show EP07.mkv", "Show", true},
+		{"Show Episode 8.mkv", "Show", true},
+		{"Show S02E03.mkv", "Show", true},
+		{"Show S02 - 03.mkv", "Show", true},
+		{"[Group] Akira (1988) [1080p].mkv", "Akira (1988)", false},
+		{"Movie - 2025.mkv", "Movie (2025)", false},
+		{"Blade Runner 2049.mkv", "Blade Runner 2049", false},
+		{"Mob Psycho 100.mkv", "Mob Psycho 100", false},
+		{"Cars 2.mkv", "Cars 2", false},
+	} {
+		got := ParseReleaseName(tc.release)
+		if got.Name != tc.name || got.IsEpisode != tc.episode {
+			t.Errorf("%q: got %+v, want %q (episode=%v)", tc.release, got, tc.name, tc.episode)
+		}
+	}
+}

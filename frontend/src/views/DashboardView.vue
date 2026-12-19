@@ -34,16 +34,17 @@ const loading = ref(true)
 
 onMounted(async () => {
   // Fetch basic stats in parallel with Shoko dashboard
-  library.fetchStats()
+  const local = library.fetchStats()
 
   try {
     const data = await api.shokoDashboard()
     dashboard.value = data
-    shokoAvailable.value = true
+    shokoAvailable.value = !!data.stats
   } catch {
     // Shoko not configured — fall back to basic stats
     shokoAvailable.value = false
   } finally {
+    if (!shokoAvailable.value) await local
     loading.value = false
   }
 })
@@ -291,6 +292,7 @@ function truncate(text: string, max: number): string {
 
     <!-- Fallback: basic dashboard when Shoko is not configured -->
     <template v-else>
+      <p v-if="dashboard" role="status">Shoko stats unavailable. Showing your local library.</p>
       <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <Card
           v-for="(stat, index) in [

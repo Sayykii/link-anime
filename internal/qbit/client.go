@@ -42,7 +42,11 @@ func New(baseURL, username, password string) *Client {
 func (c *Client) Login() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.loginLocked()
+}
 
+func (c *Client) loginLocked() error {
+	c.loggedIn = false
 	data := url.Values{
 		"username": {c.username},
 		"password": {c.password},
@@ -67,14 +71,20 @@ func (c *Client) Login() error {
 
 // ensureLoggedIn logs in if not already authenticated.
 func (c *Client) ensureLoggedIn() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if !c.loggedIn {
-		return c.Login()
+		return c.loginLocked()
 	}
 	return nil
 }
 
 // ListTorrents returns torrents, optionally filtered by category.
 func (c *Client) ListTorrents(category string) ([]models.TorrentStatus, error) {
+	return c.listTorrents(category, true)
+}
+
+func (c *Client) listTorrents(category string, retry bool) ([]models.TorrentStatus, error) {
 	if err := c.ensureLoggedIn(); err != nil {
 		return nil, err
 	}
@@ -92,15 +102,16 @@ func (c *Client) ListTorrents(category string) ([]models.TorrentStatus, error) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == 403 {
-		// Session expired, re-login
-		c.loggedIn = false
+	if resp.StatusCode == 403 && retry {
 		if err := c.Login(); err != nil {
 			return nil, err
 		}
-		return c.ListTorrents(category)
+		return c.listTorrents(category, false)
 	}
 
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("qBittorrent returned status %d", resp.StatusCode)
+	}
 	var raw []struct {
 		Name     string  `json:"name"`
 		Hash     string  `json:"hash"`

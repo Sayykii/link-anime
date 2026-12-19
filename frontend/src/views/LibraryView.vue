@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
+import { useSeriesSearch } from '@/composables/useSeriesSearch'
 import { useApi } from '@/composables/useApi'
 import { usePersistedRef } from '@/composables/usePersistedRef'
 import { seriesPosterUrl } from '@/lib/utils'
@@ -110,14 +111,9 @@ function getShowPath(seriesId: number): string | null {
   return shokoIdToShowPath.value[seriesId] ?? null
 }
 
-const filteredShokoSeries = computed(() => {
-  if (!searchQuery.value) return shokoSeries.value
-  const q = searchQuery.value.toLowerCase()
-  return shokoSeries.value.filter(s =>
-    s.Name.toLowerCase().includes(q) ||
-    s.AniDB?.Title?.toLowerCase().includes(q)
-  )
-})
+const seriesQuery = computed(() => shokoAvailable.value && activeTab.value === 'shows' ? searchQuery.value.trim() : '')
+const { results, searching, failed } = useSeriesSearch(seriesQuery)
+const filteredShokoSeries = computed(() => seriesQuery.value ? results.value : shokoSeries.value)
 
 const filteredShows = computed(() => {
   if (!searchQuery.value) return library.shows
@@ -269,7 +265,9 @@ async function executeUnlink(force: boolean) {
         </TabsList>
 
         <TabsContent value="shows">
-          <div v-if="filteredShokoSeries.length === 0" class="py-12">
+          <p v-if="searching" role="status">Searching Shoko…</p>
+          <p v-else-if="failed" role="alert">Couldn’t search Shoko. Check the connection and try again.</p>
+          <div v-else-if="filteredShokoSeries.length === 0" class="py-12">
             <EmptyState
               v-if="searchQuery"
               :icon="Search"
@@ -463,7 +461,7 @@ async function executeUnlink(force: boolean) {
                       <div v-if="show.seasons.length" class="mt-1 flex flex-wrap gap-1">
                         <Badge
                           v-for="season in show.seasons"
-                          :key="season.number"
+                          :key="season.path"
                           variant="secondary"
                           class="text-xs cursor-pointer hover:bg-destructive/20 transition-colors"
                           @click="openUnlinkDialog(`${show.name} - Season ${season.number}`, season.path, 'season')"

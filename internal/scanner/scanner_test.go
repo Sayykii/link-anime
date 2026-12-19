@@ -94,3 +94,22 @@ func TestHasLinkedVideosTrueWhenOnlySomeFilesLinked(t *testing.T) {
 		t.Fatal("expected partially linked tree to be reported as linked")
 	}
 }
+
+func TestEmptyLibraryLists(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{root, filepath.Join(root, "missing")} {
+		if movies, err := ScanMovies(dir); err != nil || movies == nil {
+			t.Errorf("movies = %#v, %v", movies, err)
+		}
+		if shows, err := ScanLibrary(dir); err != nil || shows == nil {
+			t.Errorf("shows = %#v, %v", shows, err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "Show"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	shows, err := ScanLibrary(root)
+	if err != nil || len(shows) != 1 || shows[0].Seasons == nil {
+		t.Fatalf("shows = %#v, %v", shows, err)
+	}
+}

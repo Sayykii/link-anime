@@ -3,10 +3,13 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+
+	"link-anime/internal/models"
 )
 
 func (s *Server) handleQbitTorrents(w http.ResponseWriter, r *http.Request) {
-	if s.Qbit == nil || !s.Qbit.IsConfigured() {
+	client := s.Qbit.Load()
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "qBittorrent not configured", http.StatusBadRequest)
 		return
 	}
@@ -16,7 +19,7 @@ func (s *Server) handleQbitTorrents(w http.ResponseWriter, r *http.Request) {
 		category = settingOr("qbit_category", s.Config.QbitCategory)
 	}
 
-	torrents, err := s.Qbit.ListTorrents(category)
+	torrents, err := client.ListTorrents(category)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -31,7 +34,8 @@ func (s *Server) handleQbitTorrents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQbitAdd(w http.ResponseWriter, r *http.Request) {
-	if s.Qbit == nil || !s.Qbit.IsConfigured() {
+	client := s.Qbit.Load()
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "qBittorrent not configured", http.StatusBadRequest)
 		return
 	}
@@ -55,7 +59,7 @@ func (s *Server) handleQbitAdd(w http.ResponseWriter, r *http.Request) {
 		req.Category = settingOr("qbit_category", s.Config.QbitCategory)
 	}
 
-	if err := s.Qbit.AddMagnet(req.Magnet, req.Category, req.SavePath); err != nil {
+	if err := client.AddMagnet(req.Magnet, req.Category, req.SavePath); err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -64,7 +68,8 @@ func (s *Server) handleQbitAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQbitDelete(w http.ResponseWriter, r *http.Request) {
-	if s.Qbit == nil || !s.Qbit.IsConfigured() {
+	client := s.Qbit.Load()
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "qBittorrent not configured", http.StatusBadRequest)
 		return
 	}
@@ -83,7 +88,7 @@ func (s *Server) handleQbitDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.Qbit.DeleteTorrent(req.Hash, req.DeleteFiles); err != nil {
+	if err := client.DeleteTorrent(req.Hash, req.DeleteFiles); err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -92,12 +97,28 @@ func (s *Server) handleQbitDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQbitTest(w http.ResponseWriter, r *http.Request) {
-	if s.Qbit == nil || !s.Qbit.IsConfigured() {
+	client := s.Qbit.Load()
+	if r.Method == http.MethodPost {
+		var req models.Settings
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonError(w, "invalid request", 400)
+			return
+		}
+		if req.QbitPass == "********" {
+			if req.QbitURL != settingOr("qbit_url", s.Config.QbitURL) {
+				jsonError(w, "Enter the password for the new qBittorrent URL", 400)
+				return
+			}
+			req.QbitPass = settingOr("qbit_pass", s.Config.QbitPass)
+		}
+		client = newQbitClient(req.QbitURL, req.QbitUser, req.QbitPass)
+	}
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "qBittorrent not configured", http.StatusBadRequest)
 		return
 	}
 
-	if err := s.Qbit.Login(); err != nil {
+	if err := client.Login(); err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

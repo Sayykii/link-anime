@@ -31,26 +31,13 @@ func (s *Server) handleNyaaSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShokoScan(w http.ResponseWriter, r *http.Request) {
-	if s.Shoko == nil || !s.Shoko.IsConfigured() {
+	client := s.Shoko.Load()
+	if client == nil || !client.IsConfigured() {
 		jsonError(w, "Shoko not configured", http.StatusBadRequest)
 		return
 	}
 
-	if err := s.Shoko.ScanAllManagedFolders(); err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	jsonOK(w, map[string]bool{"ok": true})
-}
-
-func (s *Server) handleShokoTest(w http.ResponseWriter, r *http.Request) {
-	if s.Shoko == nil || !s.Shoko.IsConfigured() {
-		jsonError(w, "Shoko not configured", http.StatusBadRequest)
-		return
-	}
-
-	if err := s.Shoko.TestConnection(); err != nil {
+	if err := client.ScanAllManagedFolders(); err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

@@ -16,8 +16,6 @@ import (
 	"link-anime/internal/config"
 	"link-anime/internal/database"
 	"link-anime/internal/monitor"
-	"link-anime/internal/notify"
-	"link-anime/internal/qbit"
 	"link-anime/internal/rss"
 	"link-anime/internal/scanner"
 	"link-anime/internal/ws"
@@ -71,7 +69,7 @@ func main() {
 	}
 
 	// Create RSS poller (getter func reads server.Qbit so reinitClients updates are reflected)
-	poller := rss.NewPoller(hub, func() *qbit.Client { return server.Qbit }, 15*time.Minute)
+	poller := rss.NewPoller(hub, server.Qbit.Load, 15*time.Minute)
 	poller.MediaDir = func() string { return settingOr("media_dir", cfg.MediaDir) }
 	poller.MoviesDir = func() string { return settingOr("movies_dir", cfg.MoviesDir) }
 	poller.Start()
@@ -81,8 +79,8 @@ func main() {
 	// Create download monitor (polls qBit every 5s, broadcasts progress via WS)
 	dlMonitor := monitor.NewDownloadMonitor(
 		hub,
-		func() *qbit.Client { return server.Qbit },
-		func() *notify.Notifier { return server.Notifier },
+		server.Qbit.Load,
+		server.Notifier.Load,
 		func() string {
 			// Prefer DB setting over config
 			if v, err := database.GetSetting("qbit_category"); err == nil && v != "" {
@@ -93,15 +91,15 @@ func main() {
 		5*time.Second,
 	)
 	autoLinker := &rss.AutoLinker{
-		Hub:      hub,
-		Notifier: func() *notify.Notifier { return server.Notifier },
+		Hub:         hub,
+		Notifier:    server.Notifier.Load,
 		DownloadDir: func() string { return settingOr("download_dir", cfg.DownloadDir) },
 		MediaDir:    func() string { return settingOr("media_dir", cfg.MediaDir) },
 		MoviesDir:   func() string { return settingOr("movies_dir", cfg.MoviesDir) },
 		ShokoScan: func() {
-			if server.Shoko != nil && server.Shoko.IsConfigured() {
+			if client := server.Shoko.Load(); client != nil && client.IsConfigured() {
 				log.Printf("[autolink] triggering Shoko import of new files")
-				if err := server.Shoko.ImportNewFiles(); err != nil {
+				if err := client.ImportNewFiles(); err != nil {
 					log.Printf("[autolink] Shoko import new files failed: %v", err)
 				}
 			}

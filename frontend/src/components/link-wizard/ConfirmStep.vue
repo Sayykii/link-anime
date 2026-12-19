@@ -102,7 +102,7 @@ const failedPreviews = computed(() => totals.value.missing)
         >
           <div class="min-w-0 flex-1">
             <div class="truncate font-medium" :title="row.source.name">{{ row.source.name }}</div>
-            <code class="block truncate text-xs text-muted-foreground" :title="destination(row, i)">
+            <code class="block break-all text-xs text-muted-foreground" :title="destination(row, i)">
               {{ destination(row, i) }}
             </code>
           </div>
@@ -148,14 +148,17 @@ const failedPreviews = computed(() => totals.value.missing)
         </div>
       </div>
 
-      <p class="text-sm text-muted-foreground">
+      <p v-if="!totals.linked && !failedPreviews" role="status" class="text-sm text-muted-foreground">
+        Nothing to link. Check the destination or choose a different download.
+      </p>
+      <p v-else class="text-sm text-muted-foreground">
         Linking creates hardlinks — no extra disk space is used and the originals stay in downloads.
       </p>
 
       <Separator />
       <div class="flex items-center gap-2">
         <Button variant="ghost" @click="$emit('back')" :disabled="loading">Back</Button>
-        <Button class="gap-2" :disabled="loading || !rows.length" @click="$emit('execute')">
+        <Button class="gap-2" :disabled="loading || !totals.linked" @click="$emit('execute')">
           <Loader2 v-if="loading" class="h-4 w-4 animate-spin" />
           <Link v-else class="h-4 w-4" />
           Link {{ rows.length }} source{{ rows.length !== 1 ? 's' : '' }}

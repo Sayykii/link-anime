@@ -28,7 +28,7 @@ func Link(req models.LinkRequest, downloadDir, mediaDir, moviesDir string, hub *
 	if req.Type == "movie" {
 		destDir = filepath.Join(moviesDir, req.Name)
 	} else {
-		destDir = filepath.Join(mediaDir, req.Name, fmt.Sprintf("Season %d", req.Season))
+		destDir = scanner.SeasonDestination(filepath.Join(mediaDir, req.Name), req.Season)
 	}
 
 	// Check for season subdirectories in source (series only)
@@ -51,7 +51,7 @@ func Link(req models.LinkRequest, downloadDir, mediaDir, moviesDir string, hub *
 
 func linkSingle(sourcePath, destDir string, req models.LinkRequest, hub *ws.Hub) (*models.LinkResult, error) {
 	result := &models.LinkResult{DestDir: destDir}
-	var linkedFiles []string
+	linkedFiles := []string{}
 
 	info, err := os.Stat(sourcePath)
 	if err != nil {
@@ -151,6 +151,7 @@ func linkSingle(sourcePath, destDir string, req models.LinkRequest, hub *ws.Hub)
 func linkMultiSeason(sourcePath, mediaDir, showName string, seasonDirs map[int]string, dryRun bool, hub *ws.Hub) (*models.LinkResult, error) {
 	combined := &models.LinkResult{
 		DestDir: filepath.Join(mediaDir, showName),
+		Files:   []string{},
 	}
 
 	// Sort season numbers
@@ -162,7 +163,7 @@ func linkMultiSeason(sourcePath, mediaDir, showName string, seasonDirs map[int]s
 
 	for _, snum := range seasons {
 		sdir := seasonDirs[snum]
-		destDir := filepath.Join(mediaDir, showName, fmt.Sprintf("Season %d", snum))
+		destDir := scanner.SeasonDestination(filepath.Join(mediaDir, showName), snum)
 
 		req := models.LinkRequest{
 			Source: filepath.Base(sourcePath),

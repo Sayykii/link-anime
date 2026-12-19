@@ -221,8 +221,8 @@ function statusVariant(status: ReturnType<typeof rowStatus>): 'default' | 'secon
               </td>
 
               <td class="p-3">
-                <code class="block max-w-xs truncate text-xs text-muted-foreground" :title="rowDestination(row, mediaDir, moviesDir)">
-                  {{ rowDestination(row, mediaDir, moviesDir) }}
+                <code class="block max-w-xs truncate text-xs text-muted-foreground" :title="rowDestination(row, mediaDir, moviesDir, shows)">
+                  {{ rowDestination(row, mediaDir, moviesDir, shows) }}
                 </code>
               </td>
 
@@ -321,7 +321,7 @@ function statusVariant(status: ReturnType<typeof rowStatus>): 'default' | 'secon
               @update:model-value="updateRow(i, { season: Number($event) })"
             />
             <code class="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-              {{ rowDestination(row, mediaDir, moviesDir) }}
+              {{ rowDestination(row, mediaDir, moviesDir, shows) }}
             </code>
           </div>
         </div>

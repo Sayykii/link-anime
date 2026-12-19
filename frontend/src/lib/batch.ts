@@ -1,4 +1,4 @@
-import type { DownloadItem } from '@/lib/types'
+import type { DownloadItem, Show } from '@/lib/types'
 
 /**
  * One source in a link batch, together with the destination the user has
@@ -12,6 +12,7 @@ export interface BatchRow {
   /** Shoko series id, when the name was chosen from the existing-show list. */
   selectedShowId?: number
   /** Parser output, kept so "use detected values" can restore it. */
+  detectedType: 'series' | 'movie'
   detectedName: string
   detectedSeason: number | null
   /** Season numbers detected from subdirectories; empty for flat sources. */
@@ -21,23 +22,26 @@ export interface BatchRow {
 export type BatchRowStatus = 'ready' | 'needs-name' | 'multi-season' | 'already-linked'
 
 /**
- * Series is the anime-biased default. A single loose video with no detected
- * season and no season subdirectories is assumed to be a movie.
+ * Series is the anime-biased default. A single loose video without episode
+ * or season markers is assumed to be a movie.
  */
-export function inferType(source: DownloadItem, detectedSeason: number | null): 'series' | 'movie' {
+export function inferType(source: DownloadItem, detectedSeason: number | null, isEpisode: boolean): 'series' | 'movie' {
   const hasSeasonDirs = (source.seasons?.length ?? 0) > 0
-  if (!source.isDir && source.videoCount === 1 && detectedSeason === null && !hasSeasonDirs) {
+  if (!isEpisode && !source.isDir && source.videoCount === 1 && detectedSeason === null && !hasSeasonDirs) {
     return 'movie'
   }
   return 'series'
 }
 
 /** The directory a row will link into. Mirrors internal/linker/linker.go. */
-export function rowDestination(row: BatchRow, mediaDir: string, moviesDir: string): string {
+export function rowDestination(row: BatchRow, mediaDir: string, moviesDir: string, shows: Show[] = []): string {
   if (row.type === 'movie') return `${moviesDir}/${row.name}`
   // A season pack is linked into the show root; the season field does not apply.
   if (row.multiSeasons.length) return `${mediaDir}/${row.name}`
-  return `${mediaDir}/${row.name}/Season ${row.season}`
+  const defaultPath = `${mediaDir}/${row.name}/Season ${row.season}`
+  const seasons = shows.find(show => show.name === row.name)?.seasons ?? []
+  const matches = seasons.filter(season => season.number === row.season)
+  return matches.find(season => season.path === defaultPath)?.path ?? matches[0]?.path ?? defaultPath
 }
 
 /** Human label for the season cell: a number, or a detected range. */

@@ -8,8 +8,9 @@ import (
 
 // Result holds the parsed release name and optional season.
 type Result struct {
-	Name   string
-	Season *int
+	Name      string
+	Season    *int
+	IsEpisode bool
 }
 
 var (
@@ -42,8 +43,13 @@ var (
 	reStripNthSeason = regexp.MustCompile(`(?i)\s+\d+(nd|rd|th)\s+Season`)
 	reStripSCode     = regexp.MustCompile(`(?i)\s*-?\s*\bS\d+(?:\s*[Ee]\d+(?:-[Ee]?\d+)?)?\b`)
 	reStripSeasonN   = regexp.MustCompile(`(?i)\s+-?\s*Season\s*\d+`)
-	reStripPartNum   = regexp.MustCompile(`(?i)\s+-?\s*Part\s+(?:II|III|IV|V|VI|VII|VIII|IX|\d+)`)
+	reStripPartNum   = regexp.MustCompile(`(?i)\s+-?\s*Part\s+(?:II|III|IV|V|VI|VII|VIII|IX|\d+)\b`)
 	reStripCour      = regexp.MustCompile(`(?i)\s+-?\s*Cour\s+\d+`)
+
+	// Recognize explicit episode tokens before removing them. Bare trailing
+	// numbers also occur in movie titles, so require a dash for those.
+	reEpisodeToken  = regexp.MustCompile(`(?i)\b(?:ep?|episode)\s*\d+(?:v\d+)?\b`)
+	reEpisodeSuffix = regexp.MustCompile(`(?i)\s+[-–—]\s*(\d{1,4})(?:v\d+)?\s*$`)
 
 	// Episode ranges: (01-24), E01-E24, EP01-EP11, " - 00-23"
 	reEpRange1 = regexp.MustCompile(`(?i)\s*\(?[Ee][Pp]?\d+(?:-[Ee]?[Pp]?\d+)?\)?`)
@@ -78,6 +84,7 @@ func ParseReleaseName(input string) Result {
 	name := input
 	var season *int
 	var detectedYear string
+	isEpisode := false
 
 	// === Phase 1: Pre-normalization cleanup ===
 
@@ -112,6 +119,7 @@ func ParseReleaseName(input string) Result {
 	// If SxxExx is present, extract season and TRUNCATE name to prefix before it.
 	// This drops episode titles like "Logistics in the Northern Plateau"
 	if loc := reSxxExx.FindStringIndex(name); loc != nil {
+		isEpisode = true
 		m := reSxxExx.FindStringSubmatch(name)
 		if m != nil {
 			season = parseSeasonNum(m[1])
@@ -147,6 +155,11 @@ func ParseReleaseName(input string) Result {
 	name = reStripPartNum.ReplaceAllString(name, "")
 	name = reStripCour.ReplaceAllString(name, "")
 
+	if loc := reEpisodeToken.FindStringIndex(name); loc != nil && loc[0] > 0 {
+		isEpisode = true
+		name = name[:loc[0]]
+	}
+
 	// Strip episode ranges
 	name = reEpRange1.ReplaceAllString(name, "")
 	name = reEpRange2.ReplaceAllString(name, "")
@@ -161,6 +174,11 @@ func ParseReleaseName(input string) Result {
 
 	// Strip from first unbracketed technical keyword onward
 	name = reTechKeywords.ReplaceAllString(name, "")
+
+	if m := reEpisodeSuffix.FindStringSubmatch(name); m != nil && !reYear.MatchString(m[1]) {
+		isEpisode = true
+		name = strings.TrimSuffix(name, m[0])
+	}
 
 	// Strip trailing hyphens
 	name = reTrailDash.ReplaceAllString(name, "")
@@ -190,7 +208,7 @@ func ParseReleaseName(input string) Result {
 		name = name + " (" + detectedYear + ")"
 	}
 
-	return Result{Name: name, Season: season}
+	return Result{Name: name, Season: season, IsEpisode: isEpisode}
 }
 
 func parseSeasonNum(s string) *int {
