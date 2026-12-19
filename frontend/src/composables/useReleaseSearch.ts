@@ -1,9 +1,10 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { useApi } from './useApi'
 import { useGuides } from './useGuides'
+import { useWebSocket } from './useWebSocket'
 import { useTransfers } from '@/stores/transfers'
 import { discover, releaseHash, type SearchContext } from '@/lib/discovery'
-import { queryTarget, selectSeries, seriesTarget } from '@/lib/identity'
+import { matchingSeries, queryTarget, seriesTarget } from '@/lib/identity'
 import { episodeCode } from '@/lib/episodes'
 import { needsLink } from '@/lib/downloads'
 import { preferences, qualityEpisodes, type QualityEpisode } from '@/lib/quality'
@@ -21,7 +22,9 @@ export function useReleaseSearch(props: SearchProps) {
   const api = useApi()
   const transfers = useTransfers()
   const query = ref(props.entry?.query ?? props.initialQuery ?? '')
-  const locked = ref(!!(props.entry || props.seriesId))
+  const manual = ref<number>()
+  const locked = computed(() => !!(props.entry || props.seriesId || manual.value))
+  const choices = shallowRef<SeriesSummary[]>([])
   const source = ref('')
   const searched = ref('')
   const loading = ref(false)
@@ -30,6 +33,7 @@ export function useReleaseSearch(props: SearchProps) {
   const notices = ref<string[]>([])
   const results = shallowRef<NyaaResult[]>([])
   const pending = shallowRef<RSSMatch[]>([])
+  let pendingChanges: Map<number, RSSMatch> | undefined
   const otherCategories = shallowRef<TransferMatches>({})
   const context = shallowRef<SearchContext>()
   const series = shallowRef<SeriesSummary>()
@@ -42,6 +46,43 @@ export function useReleaseSearch(props: SearchProps) {
     hashes: hashes.value,
     anidb: series.value?.anidb,
   }))
+
+  // An approval can arrive while a result is open. Keep the selection but
+  // switch its action to Review RSS approval immediately, including when a
+  // snapshot started before the event is still in flight.
+  const { on } = useWebSocket()
+  function applyPending(snapshot: RSSMatch[], changes: Iterable<RSSMatch>) {
+    const list = new Map(snapshot.map((m) => [m.id, m]))
+    for (const match of changes) {
+      if (match.status === 'pending') list.set(match.id, match)
+      else list.delete(match.id)
+    }
+    pending.value = [...list.values()]
+  }
+  on('rss_match', (data) => {
+    const match = data as RSSMatch
+    if (!match?.id || (!searched.value && !checking.value)) return
+    pendingChanges?.set(match.id, match)
+    applyPending(pending.value, [match])
+  })
+  async function refreshPending(key: number) {
+    const changes = new Map<number, RSSMatch>()
+    pendingChanges = changes
+    const notice = 'RSS approvals unavailable.'
+    try {
+      const inbox = await api.inbox()
+      if (key !== revision || changes !== pendingChanges) return
+      applyPending(inbox.pending, changes.values())
+      notices.value = notices.value.filter((message) => message !== notice)
+    } catch {
+      if (key === revision && changes === pendingChanges && !notices.value.includes(notice)) notices.value.push(notice)
+    } finally {
+      if (changes === pendingChanges) pendingChanges = undefined
+    }
+  }
+  on('resync', () => {
+    if (searched.value && !checking.value) refreshPending(revision)
+  })
 
   const rows = computed(() => {
     const target = context.value
@@ -63,7 +104,7 @@ export function useReleaseSearch(props: SearchProps) {
     const warn = (message: string) => {
       if (key === revision) notices.value.push(message)
     }
-    const [catalog, profiles, inbox, local] = await Promise.all([
+    const [catalog, profiles, local] = await Promise.all([
       props.series
         ? [props.series]
         : api.catalog().catch(() => {
@@ -76,19 +117,19 @@ export function useReleaseSearch(props: SearchProps) {
             warn('Preferences unavailable.')
             return {}
           }),
-      api.inbox().catch(() => {
-        warn('RSS approvals unavailable.')
-        return undefined
-      }),
       api.getDownloads().catch(() => {
         warn('Local downloads unavailable.')
         return []
       }),
     ])
     if (key !== revision) return
-    pending.value = inbox?.pending ?? []
-    const id = locked.value ? props.entry?.series || props.seriesId : undefined
-    const show = id ? catalog.find((s) => s.id === id) : selectSeries(term, catalog)
+    const id = props.entry?.series || props.seriesId || manual.value
+    const candidates = id ? catalog.filter((s) => s.id === id) : matchingSeries(term, catalog)
+    const show = candidates.length === 1 ? candidates[0] : undefined
+    if (candidates.length > 1) {
+      choices.value = candidates
+      warn('Several Shoko series share this title.')
+    }
     series.value = show
     if (id && !show) warn('Selected series could not be verified.')
     const profileId = id || show?.id || 0
@@ -152,22 +193,29 @@ export function useReleaseSearch(props: SearchProps) {
     }
   }
 
-  async function search() {
-    const term = query.value.trim()
+  function chooseSeries(id?: number) {
+    manual.value = id
+    search(true)
+  }
+
+  async function search(reuseResults = false) {
+    const term = reuseResults ? searched.value : query.value.trim()
     if (!term) return
     const key = ++revision
     resetGuides()
-    checking.value = loading.value = true
-    results.value = []
+    checking.value = true
+    loading.value = !reuseResults
+    if (!reuseResults) results.value = []
+    choices.value = []
     notices.value = []
     pending.value = []
     otherCategories.value = {}
     series.value = context.value = undefined
     error.value = searched.value = episode.value = ''
     custom.value = false
-    const evidence = scope(term, key)
+    const evidence = Promise.all([scope(term, key), refreshPending(key)])
     try {
-      const hits = await api.searchNyaa(term, source.value || undefined)
+      const hits = reuseResults ? results.value : await api.searchNyaa(term, source.value || undefined)
       if (key !== revision) return
       searched.value = term
       results.value = hits
@@ -192,6 +240,8 @@ export function useReleaseSearch(props: SearchProps) {
   return {
     query,
     locked,
+    choices,
+    chooseSeries,
     source,
     searched,
     loading,

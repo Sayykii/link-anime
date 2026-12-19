@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { identify, parseIdentity, selectSeries, seriesTarget, queryTarget } from '../src/lib/identity'
+import { identify, parseIdentity, matchingSeries, seriesTarget, queryTarget } from '../src/lib/identity'
 import { indexTransfers } from '../src/lib/episodes'
 import type { SeriesSummary, TorrentStatus } from '../src/lib/types'
 
@@ -73,10 +73,10 @@ test('packs and unclear titles never masquerade as an individual episode', () =>
 })
 
 test('an editable query binds to just one exact series and does not confuse a year or numbered title with an episode', () => {
-  expect(selectSeries('Komina S02E03', [show])).toEqual(show)
-  expect(selectSeries('Little Bay 15', [show])).toEqual(show)
-  expect(selectSeries('Little Bay 15', [show, { ...show, id: 9 }])).toBeUndefined()
-  expect(selectSeries('Bay', [show])).toBeUndefined()
+  expect(matchingSeries('Komina S02E03', [show])).toEqual([show])
+  expect(matchingSeries('Little Bay 15', [show])).toEqual([show])
+  expect(matchingSeries('Little Bay 15', [show, { ...show, id: 9 }])).toHaveLength(2)
+  expect(matchingSeries('Bay', [show])).toHaveLength(0)
   expect(queryTarget('Little Bay 2026').number).toBeUndefined()
   expect(queryTarget('Little Bay 1080p').number).toBeUndefined()
   expect(queryTarget('District 13', { ...show, name: 'District 13' }).number).toBeUndefined()
@@ -104,10 +104,10 @@ test('an ambiguous mapping or missing Shoko number cannot be promoted by an unre
 test('explicit seasons disambiguate catalog aliases and never inherit preferences from a different season', () => {
   const sequel = { ...show, id: 9, name: 'Little Bay Season 2', aliases: ['Little Bay'], title: undefined }
   const third = { ...show, id: 10, name: 'Little Bay 3rd Season', aliases: [], title: undefined }
-  expect(selectSeries('Little Bay S02E03', [show, sequel, third])?.id).toBe(9)
-  expect(selectSeries('Little Bay S03E02', [show, sequel, third])?.id).toBe(10)
-  expect(selectSeries('Little Bay S02E03', [third])).toBeUndefined()
-  expect(selectSeries('Little Bay - 03', [show, sequel])).toBeUndefined()
+  expect(matchingSeries('Little Bay S02E03', [show, sequel, third])).toEqual([sequel])
+  expect(matchingSeries('Little Bay S03E02', [show, sequel, third])).toEqual([third])
+  expect(matchingSeries('Little Bay S02E03', [third])).toHaveLength(0)
+  expect(matchingSeries('Little Bay - 03', [show, sequel])).toEqual([show, sequel])
   expect(identify('Little Bay S01E03', seriesTarget(sequel)).kind).toBe('wrong')
 })
 

@@ -165,3 +165,37 @@ func TestLiveSources(t *testing.T) {
 	}
 	t.Logf("real metadata: %d BD, %d WEB groups; AniDB 23 mapped to AniList %d and %d public releases", len(got.Tiers.BD), len(got.Tiers.Web), got.AniList, len(got.Series.Picks))
 }
+
+func TestManualRefreshCoalescesAndPreservesPreviousGuide(t *testing.T) {
+	var broken atomic.Bool
+	m := fixture(t, t.TempDir(), &broken)
+	stop := m.Start()
+	defer stop()
+	idle := func() Guides {
+		t.Helper()
+		deadline := time.After(4 * time.Second)
+		for {
+			if data := m.Lookup(44, nil); !data.Refreshing {
+				return data
+			}
+			select {
+			case <-deadline:
+				t.Fatal("guide update did not finish")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	if data := idle(); data.Series == nil || data.Sources["trash"].Failed {
+		t.Fatal(data.Sources)
+	}
+	broken.Store(true)
+	if !m.RequestRefresh() || m.RequestRefresh() {
+		t.Fatal("expected exactly one refresh")
+	}
+	if data := idle(); !data.Sources["seadex"].Failed || data.Series == nil || !data.Sources["trash"].Failed || data.Tiers.Web["orchid"] != 1 || data.Sources["mapping"].Failed {
+		t.Fatalf("manual update lost previous data or missed a failure: %+v", data.Sources)
+	}
+	if m.RequestRefresh() {
+		t.Fatal("repeated refresh accepted within one minute")
+	}
+}

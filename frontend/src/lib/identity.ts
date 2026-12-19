@@ -101,13 +101,13 @@ export function parseIdentity(title: string, query = false) {
   }
 }
 
-export function selectSeries(query: string, catalog: SeriesSummary[]) {
+export function matchingSeries(query: string, catalog: SeriesSummary[]) {
   const exact = titleKey(query)
   const parsed = parseIdentity(query, true)
   const key = titleKey(parsed.name)
   const strong = catalog.filter((s) => names(s).some((n) => titleKey(n) === exact))
-  if (strong.length) return strong.length === 1 ? strong[0] : undefined
-  if (!key) return
+  if (strong.length) return strong
+  if (!key) return []
   const hits: SeriesSummary[] = []
   const seasonal: SeriesSummary[] = []
   for (const show of catalog) {
@@ -122,8 +122,7 @@ export function selectSeries(query: string, catalog: SeriesSummary[]) {
     if (parsed.season == null || !seasons.size) hits.push(show)
     else if (seasons.has(parsed.season)) seasonal.push(show)
   }
-  const candidates = seasonal.length ? seasonal : hits
-  return candidates.length === 1 ? candidates[0] : undefined
+  return seasonal.length ? seasonal : hits
 }
 
 export function seriesTarget(s: SeriesTitle, ref?: EpisodeRef): Target {

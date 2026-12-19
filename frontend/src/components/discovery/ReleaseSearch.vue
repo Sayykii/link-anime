@@ -23,6 +23,8 @@ const transfers = useTransfers()
 const {
   query,
   locked,
+  choices,
+  chooseSeries,
   source,
   searched,
   loading,
@@ -221,6 +223,13 @@ async function download() {
         <label class="grid gap-1">Filter results<Input v-model="within" placeholder="Group or format" /></label>
         <p class="text-muted-foreground sm:col-span-3">Search again to apply the Nyaa filter. Release type and text filter the current list.</p>
       </div>
+      <label v-if="choices.length" class="grid min-w-0 gap-1 text-xs">
+        Choose the series to check its files and preferences
+        <select class="filter-select w-full" aria-label="Choose Shoko series" :disabled="checking" @change="chooseSeries(Number(($event.target as HTMLSelectElement).value))">
+          <option value="" selected disabled>Choose Shoko series…</option>
+          <option v-for="s in choices" :key="s.id" :value="s.id">{{ s.name }} {{ s.airDate?.slice(0,4) }} · #{{ s.id }}</option>
+        </select>
+      </label>
       <div v-if="title && context" class="flex min-w-0 items-start gap-3">
         <Poster v-if="!entry" :src="title.posterUrl" :title="title.name" class="w-12 shrink-0" />
         <div class="min-w-0 flex-1 space-y-1 wrap-anywhere">
@@ -235,7 +244,7 @@ async function download() {
             <button v-for="q in shortcuts" :key="q" type="button" class="min-h-8 max-w-full text-left text-xs text-primary hover:underline" @click="run(q)">Search “{{ q }}”</button>
           </div>
         </div>
-        <Button v-if="locked && !entry" size="icon-sm" variant="ghost" aria-label="Clear selected series and episode" @click="emit('clear')"><X /></Button>
+        <Button v-if="locked && !entry" size="icon-sm" variant="ghost" aria-label="Clear selected series and episode" :disabled="checking" @click="seriesId ? emit('clear') : chooseSeries()"><X /></Button>
       </div>
       <p v-else-if="context" class="text-xs text-muted-foreground wrap-anywhere">Global preferences · {{ profileText }}</p>
       <p v-if="loading || checking" role="status" class="flex items-center gap-2 py-2 text-muted-foreground">
