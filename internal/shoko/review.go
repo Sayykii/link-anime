@@ -23,6 +23,9 @@ type LocalLink struct {
 	FilenameSeason                *int
 	Size                          int64
 	Recent                        bool
+	// Verify reads the current hardlink status and size for a history
+	// entry. Untracked files use the indexed size for browsing.
+	Verify func() (string, int64) `json:"-"`
 }
 type FileReview struct {
 	Reviewed        bool         `json:"reviewed,omitempty"`
@@ -132,7 +135,6 @@ func (c *Client) MatchContext(ctx context.Context, links []LocalLink, overrides 
 
 func (c *Client) match(opts readOptions, links []LocalLink, overrides map[string]int, all bool, scope *SeriesScope, rich bool) ([]FileReview, error) {
 	inv, err := c.inventory(opts, rich)
-	folders, files := inv.folders, inv.files
 	if err != nil {
 		return nil, err
 	}
@@ -150,9 +152,79 @@ func (c *Client) match(opts readOptions, links []LocalLink, overrides map[string
 			}
 		}
 	}
+	if scope != nil {
+		scope.folders = MatchFolders(scope.Paths, catalog, inv.folders, overrides)
+	}
+	rows, tracked, err := inv.reviewRows(opts.ctx, links, overrides, names, titles, scope)
+	if err != nil {
+		return nil, err
+	}
+	if scope != nil {
+		// If a release spans series, include the other series' peers when
+		// checking duplicates and saved choices. Reuse this exact inventory.
+		mixed := slices.ContainsFunc(rows, func(row FileReview) bool {
+			return slices.ContainsFunc(row.Matches, func(ref Reference) bool { return ref.Series != scope.ID })
+		})
+		if mixed {
+			rows, tracked, err = inv.reviewRows(opts.ctx, links, overrides, names, titles, nil)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			opts.series = scope.ID
+		}
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.ID <= 0 || scope != nil && opts.series == 0 && !scope.Includes(*row) {
+			continue
+		}
+		file := &inv.files[inv.byID[row.ID]]
+		row.Revision = file.revision(c.baseURL)
+		if all {
+			row.Quality = &file.quality
+		}
+	}
+	if scope != nil {
+		if err := c.seriesQuality(opts, inv, rows); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.verifyMatches(opts, rows); err != nil {
+		return nil, err
+	}
+	if all {
+		return rows, nil
+	}
+	external := slices.DeleteFunc(rows[tracked:], func(row FileReview) bool {
+		return len(row.Matches) > 0 && len(row.Duplicates) == 0
+	})
+	rows = rows[:tracked+len(external)]
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].NeedsReview() && !rows[j].NeedsReview() })
+	return rows, nil
+}
+
+func (f *shokoFile) references(id int) bool {
+	return slices.ContainsFunc(f.SeriesIDs, func(ref shokoSeriesXRef) bool {
+		return ref.SeriesID.ID != nil && *ref.SeriesID.ID == id
+	})
+}
+
+// For a single series, skip unrelated links before touching either end
+// on disk. Include every possible local path, even if its folder mapping
+// and Shoko assignment disagree. Never use size as a prefilter.
+func (inv fileInventory) reviewRows(ctx context.Context, links []LocalLink, overrides map[string]int, names map[int]string, titles map[string]int, scope *SeriesScope) ([]FileReview, int, error) {
+	folders, files := inv.folders, inv.files
 	seen := map[int]bool{}
-	rows := make([]FileReview, 0, len(links))
+	capacity := len(links)
+	if scope != nil {
+		capacity = min(capacity, 64)
+	}
+	rows := make([]FileReview, 0, capacity)
 	for _, l := range links {
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
 		row := FileReview{Path: l.Path, Batch: l.Batch, Status: "not-found", Matches: []Reference{}}
 		// A season-specific choice wins over its parent. A folder holding
 		// several AniDB series cannot be judged by its title alone.
@@ -176,11 +248,19 @@ func (c *Client) match(opts readOptions, links []LocalLink, overrides map[string
 				expected = folders[name+"/"+season]
 			}
 		}
+		locations := inv.byPath[normalizePath(l.Relative)]
+		if scope != nil && !scope.Includes(FileReview{Path: l.Path, ExpectedID: expected}) &&
+			!slices.ContainsFunc(locations, func(i int) bool { return files[i].references(scope.ID) }) {
+			continue
+		}
+		if l.Verify != nil {
+			l.LinkStatus, l.Size = l.Verify()
+		}
 		if l.Size < 0 {
 			row.Status = "missing-local"
 		} else {
 			candidates := map[int]bool{}
-			for _, i := range inv.byPath[normalizePath(l.Relative)] {
+			for _, i := range locations {
 				seen[files[i].ID] = true
 				row.Status = "size-mismatch"
 				if files[i].Size == l.Size {
@@ -216,7 +296,9 @@ func (c *Client) match(opts readOptions, links []LocalLink, overrides map[string
 			row.Size = l.Size
 		}
 		row.Recent = l.Recent
-		rows = append(rows, row)
+		if scope == nil || scope.Includes(row) {
+			rows = append(rows, row)
+		}
 	}
 	// Compare all releases, including separate Shoko imports. Only surface
 	// external files if they need identification or share an episode.
@@ -226,50 +308,16 @@ func (c *Client) match(opts readOptions, links []LocalLink, overrides map[string
 		if seen[f.ID] || len(f.Locations) == 0 || f.IsIgnored {
 			continue
 		}
-		row := f.review(names)
-		row.Path = f.Locations[0].RelativePath
-		rows = append(rows, row)
-	}
-	if scope != nil {
-		scope.folders = MatchFolders(scope.Paths, catalog, folders, overrides)
-		// Keep all peers through duplicate verification and release choice
-		// checks for a file with links to more than one series.
-		mixed := slices.ContainsFunc(rows, func(row FileReview) bool {
-			return scope.Includes(row) && slices.ContainsFunc(row.Matches, func(ref Reference) bool { return ref.Series != scope.ID })
-		})
-		if !mixed {
-			opts.series = scope.ID
-			rows = slices.DeleteFunc(rows, func(row FileReview) bool { return !scope.Includes(row) })
-		}
-	}
-	for i := range rows {
-		row := &rows[i]
-		if row.ID <= 0 || scope != nil && opts.series == 0 && !scope.Includes(*row) {
+		if scope != nil && !f.references(scope.ID) && !scope.Includes(FileReview{Path: f.Locations[0].RelativePath}) {
 			continue
 		}
-		file := &inv.files[inv.byID[row.ID]]
-		row.Revision = file.revision(c.baseURL)
-		if all {
-			row.Quality = &file.quality
+		row := f.review(names)
+		row.Path = f.Locations[0].RelativePath
+		if scope == nil || scope.Includes(row) {
+			rows = append(rows, row)
 		}
 	}
-	if scope != nil {
-		if err := c.seriesQuality(opts, inv, rows); err != nil {
-			return nil, err
-		}
-	}
-	if err := c.verifyMatches(opts, rows); err != nil {
-		return nil, err
-	}
-	if all {
-		return rows, nil
-	}
-	external := slices.DeleteFunc(rows[tracked:], func(row FileReview) bool {
-		return len(row.Matches) > 0 && len(row.Duplicates) == 0
-	})
-	rows = rows[:tracked+len(external)]
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].NeedsReview() && !rows[j].NeedsReview() })
-	return rows, nil
+	return rows, tracked, nil
 }
 
 func (row FileReview) NeedsReview() bool {

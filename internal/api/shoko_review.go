@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"link-anime/internal/database"
+	"link-anime/internal/linker"
 	"link-anime/internal/models"
 	"link-anime/internal/scanner"
 	"link-anime/internal/shoko"
@@ -78,7 +79,7 @@ func (s *Server) matchFiles(ctx context.Context, c *shoko.Client, refresh, inspe
 	if err != nil {
 		return nil, err
 	}
-	tracked, err := roots.TrackedFiles()
+	tracked, err := linker.RecordedFiles(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -101,19 +102,12 @@ func (s *Server) matchFiles(ctx context.Context, c *shoko.Client, refresh, inspe
 		}
 		add(root, shoko.LocalLink{
 			Path: f.FilePath, Size: -1, Batch: f.BatchID, Recent: f.Recent, LinkID: f.ID,
-			Source: f.SourcePath, LinkStatus: f.Status, FilenameSeason: f.FilenameSeason,
+			Source: f.SourcePath, FilenameSeason: f.FilenameSeason,
+			Verify: func() (string, int64) { return roots.VerifyLink(f.HistoryFile) },
 		})
 	}
-	// Tracked links are always checked on disk. A manual verification or
-	// release decision rebuilds the unmanaged inventory from live files too.
-	for i, l := range links {
-		if !roots.LibraryPath(l.Path) {
-			continue
-		}
-		if info, err := os.Lstat(l.Path); err == nil && info.Mode().IsRegular() {
-			links[i].Size = info.Size()
-		}
-	}
+	// Tracked candidates are checked on disk at match time. A manual
+	// verification rebuilds the unmanaged inventory from live files too.
 	if inspect {
 		for _, k := range []scanner.Kind{scanner.Shows, scanner.Movies} {
 			root := s.storageRoot(k)

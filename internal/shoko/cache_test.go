@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -232,5 +233,60 @@ func TestBadPagesDoNotReplaceLastCompleteCatalog(t *testing.T) {
 	body.Store(`{"Total":0,"List":[]}`)
 	if current, err := c.Catalog(false); err != nil || len(current) != 0 {
 		t.Fatal(current, err)
+	}
+}
+
+func TestScopedInspectionReadsOnlyRelatedHardlinks(t *testing.T) {
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/Series":
+			fmt.Fprint(w, `{"Total":2,"List":[{"IDs":{"ID":7},"Name":"Rain"},{"IDs":{"ID":8},"Name":"Snow"}]}`)
+		case "/api/v3/Series/7/Episode":
+			fmt.Fprint(w, `{"Total":1,"List":[{"IDs":{"ID":1,"ParentSeries":7},"Size":1}]}`)
+		case "/api/v3/Episode":
+			fmt.Fprint(w, `{"Total":2,"List":[{"IDs":{"ID":1,"ParentSeries":7}},{"IDs":{"ID":2,"ParentSeries":8}}]}`)
+		case "/api/v3/File":
+			fmt.Fprint(w, `{"Total":2,"List":[
+   {"ID":11,"Size":1,"Locations":[{"RelativePath":"Other/a.mkv"}],"SeriesIDs":[{"SeriesID":{"ID":7},"EpisodeIDs":[{"ID":1}]}]},
+   {"ID":12,"Size":1,"Locations":[{"RelativePath":"Snow/b.mkv"}],"SeriesIDs":[{"SeriesID":{"ID":8},"EpisodeIDs":[{"ID":2}]}]}]}`)
+		default:
+			t.Error(r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer mock.Close()
+	c := New(mock.URL, "test")
+	checked := map[string]int{}
+	var links []LocalLink
+	for _, path := range []string{"Other/a.mkv", "Rain/missing.mkv", "Chosen/loose.mkv", "Snow/b.mkv"} {
+		folder, _, _ := strings.Cut(path, "/")
+		links = append(links, LocalLink{Path: "/shows/" + path, Relative: path, Folder: "/shows/" + folder, Size: -1, Verify: func() (string, int64) {
+			checked[path]++
+			if path == "Rain/missing.mkv" {
+				return "missing-link", -1
+			}
+			return "linked", 1
+		}})
+	}
+	scope := &SeriesScope{ID: 7, Paths: []string{"/shows/Rain", "/shows/Snow", "/shows/Chosen"}}
+	overrides := map[string]int{"/shows/Chosen": 7}
+	rows, err := c.MatchContext(t.Context(), links, overrides, false, true, scope)
+	if err != nil || len(rows) != 3 || rows[0].LinkStatus != "linked" || rows[1].Status != "missing-local" || rows[2].ExpectedID != 7 {
+		t.Fatal(rows, err)
+	}
+	if len(checked) != 3 || checked["Snow/b.mkv"] != 0 {
+		t.Fatal("unrelated link read", checked)
+	}
+	rows, err = c.MatchContext(t.Context(), links, overrides, true, true, nil)
+	if err != nil || len(rows) != 4 || checked["Snow/b.mkv"] != 1 || checked["Other/a.mkv"] != 2 {
+		t.Fatal("global check skipped files", checked, err)
+	}
+	// A manual match that disagrees with Shoko can involve another series.
+	// Verify all its peers before deciding whether duplicates were reviewed.
+	checked = map[string]int{}
+	overrides["/shows/Other"] = 8
+	rows, err = c.MatchContext(t.Context(), links, overrides, false, true, &SeriesScope{ID: 8})
+	if err != nil || len(rows) != 4 || checked["Snow/b.mkv"] == 0 || checked["Rain/missing.mkv"] == 0 {
+		t.Fatal("mixed-series evidence dropped", checked, rows, err)
 	}
 }

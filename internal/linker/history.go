@@ -1,6 +1,7 @@
 package linker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -31,45 +32,50 @@ func (r Roots) LibraryPath(path string) bool {
 	return within(r.Shows, path) || within(r.Movies, path)
 }
 
-// File names alone never establish ownership. Validate both sides and the
-// recorded inode, and protect the most recent owner of a reused path.
 func (r Roots) status(f HistoryFile) string {
+	status, _ := r.VerifyLink(f)
+	return status
+}
+
+// VerifyLink checks both sides and the recorded inode and returns the
+// library file's live size, or -1 if it cannot be identified safely.
+func (r Roots) VerifyLink(f HistoryFile) (string, int64) {
 	if f.undone {
-		return "undone"
+		return "undone", -1
 	}
 	if f.superseded {
-		return "replaced"
+		return "replaced", -1
 	}
 	if !r.LibraryPath(f.FilePath) {
-		return "unverified"
+		return "unverified", -1
 	}
 	dest, err := os.Lstat(f.FilePath)
 	if os.IsNotExist(err) {
-		return "missing-link"
+		return "missing-link", -1
 	}
 	if err != nil || !dest.Mode().IsRegular() {
-		return "unverified"
+		return "unverified", -1
 	}
 	if f.identity != "" && f.identity != identity(dest) {
-		return "replaced"
+		return "replaced", dest.Size()
 	}
 	if f.SourcePath == "" || f.SourcePath == f.FilePath || !within(r.Downloads, f.SourcePath) {
-		return "unverified"
+		return "unverified", dest.Size()
 	}
 	src, err := os.Lstat(f.SourcePath)
 	if os.IsNotExist(err) {
-		return "missing-source"
+		return "missing-source", dest.Size()
 	}
 	if err != nil || !src.Mode().IsRegular() {
-		return "unverified"
+		return "unverified", dest.Size()
 	}
 	if !os.SameFile(src, dest) {
-		return "mismatch"
+		return "mismatch", dest.Size()
 	}
 	if dest.Sys().(*syscall.Stat_t).Nlink < 2 {
-		return "unverified"
+		return "unverified", dest.Size()
 	}
-	return "linked"
+	return "linked", dest.Size()
 }
 
 func historyFiles(batch string) ([]HistoryFile, error) {
@@ -272,11 +278,12 @@ func linkDestination(path, kind string) (string, int) {
 	return filepath.Base(dir), -1
 }
 
-// TrackedFiles verifies recorded paths without walking Downloads. Release
-// the SQLite reader before touching the files on mounted storage.
-func (r Roots) TrackedFiles() ([]CheckedFile, error) {
+// RecordedFiles returns history only. Close the SQLite reader before
+// verifying any paths on mounted storage. Scoped callers use VerifyLink
+// after finding the subset that can belong to their series.
+func RecordedFiles(ctx context.Context) ([]CheckedFile, error) {
 	files := []CheckedFile{}
-	rows, err := database.DB.Query(`SELECT f.id,f.history_id,f.file_path,f.source_path,f.identity,h.batch_id,h.media_type,
+	rows, err := database.DB.QueryContext(ctx, `SELECT f.id,f.history_id,f.file_path,f.source_path,f.identity,h.batch_id,h.media_type,
     h.timestamp>=datetime('now','-15 minutes')
  FROM current_links f JOIN history h ON h.id=f.history_id ORDER BY f.id DESC`)
 	if err != nil {
@@ -295,13 +302,25 @@ func (r Roots) TrackedFiles() ([]CheckedFile, error) {
 	}
 	for i := range files {
 		f := &files[i]
-		f.Status = r.status(f.HistoryFile)
 		f.Name, f.Season = linkDestination(f.FilePath, f.MediaType)
 		if f.Season >= 0 {
 			if n, ok := scanner.FilenameSeason(filepath.Base(f.FilePath)); ok && n != f.Season {
 				f.FilenameSeason = &n
 			}
 		}
+	}
+	return files, nil
+}
+
+// TrackedFiles verifies both paths of every current link without walking
+// the download directories. Use it for full library health checks.
+func (r Roots) TrackedFiles() ([]CheckedFile, error) {
+	files, err := RecordedFiles(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	for i := range files {
+		files[i].Status = r.status(files[i].HistoryFile)
 	}
 	return files, nil
 }
