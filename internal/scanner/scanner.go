@@ -334,3 +334,16 @@ func collectVideos(dir string) []string {
 	sort.Strings(files)
 	return files
 }
+
+// FilenameSeason is advisory. AniDB often counts episodes continuously
+// where release groups restart the counter for each season.
+var explicitSeason = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s([0-9]{1,3})e[0-9]{1,4}(?:[^a-z0-9]|$)`)
+
+func FilenameSeason(name string) (int, bool) {
+	match := explicitSeason.FindStringSubmatch(name)
+	if match == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(match[1])
+	return n, err == nil
+}

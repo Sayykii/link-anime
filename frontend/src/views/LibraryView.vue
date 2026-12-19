@@ -12,7 +12,6 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import EmptyState from '@/components/EmptyState.vue'
-import HealthDialog from '@/components/history/HealthDialog.vue'
 import FolderPanel from '@/components/library/FolderPanel.vue'
 
 const router = useRouter()
@@ -117,7 +116,7 @@ onMounted(async () => {
     <header class="flex flex-wrap items-center justify-between gap-2">
       <h1 class="text-3xl">Library</h1>
       <div class="flex gap-2">
-        <HealthDialog />
+        <Button size="sm" variant="outline" as-child><RouterLink to="/repairs"><Wrench /> Repair center</RouterLink></Button>
         <Button variant="outline" size="sm" :disabled="library.loading || library.matching" @click="library.load(true)">
           <RefreshCw :class="{ 'animate-spin': library.loading || library.matching }" /> Refresh
         </Button>

@@ -92,6 +92,25 @@ func TestBatchReviewAndSelectiveUndo(t *testing.T) {
 	if len(files) != 2 {
 		t.Fatal(files)
 	}
+	season := 2
+	repair := linker.RepairRequest{FileID: files[0].ID, Action: "move", Name: "Correct", Season: &season}
+	var plan linker.RepairPlan
+	request("POST", "/library/repairs/apply", repair, 400, nil)
+	request("POST", "/library/repairs/preview", repair, 200, &plan)
+	if plan.Revision == "" {
+		t.Fatal("no preview")
+	}
+	if _, err := os.Stat(plan.NewPath); !os.IsNotExist(err) {
+		t.Fatal("preview changed disk")
+	}
+	repair.Revision = plan.Revision
+	request("POST", "/library/repairs/apply", repair, 200, nil)
+	request("POST", "/library/repairs/apply", repair, 409, nil)
+	var health linker.Health
+	request("GET", "/library/health", nil, 200, &health)
+	if len(health.Repairs) != 1 || health.Repairs[0].NewPath != plan.NewPath || messages.Load() != 1 {
+		t.Fatal(health)
+	}
 	request("POST", path+"/undo", map[string][]int64{"fileIds": {files[1].ID}}, 200, nil)
 	request("GET", path, nil, 200, &files)
 	if len(files) != 2 || files[0].Status != "linked" || files[1].Status != "undone" || messages.Load() != 2 {

@@ -15,6 +15,7 @@ import {
   Rss,
   Activity,
   ListVideo,
+  Wrench,
   History,
   Settings,
   LogOut,
@@ -56,6 +57,7 @@ const navItems = [
   { name: 'Downloads', path: '/downloads', icon: Download },
   { name: 'RSS Watch', path: '/rss', icon: Rss },
   { name: 'Activity', path: '/activity', icon: Activity },
+  { name: 'Repair center', path: '/repairs', icon: Wrench },
   { name: 'History', path: '/history', icon: History },
 ]
 

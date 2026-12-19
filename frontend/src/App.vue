@@ -27,6 +27,15 @@ socket.on('shoko_import', data => {
     })
   }
 })
+socket.on('shoko_verified', data => {
+  const result = data as { failed: boolean; message: string }
+  const notify = result.failed ? toast.warning : toast.success
+  notify(result.failed ? 'Review Shoko matches' : 'Shoko matches verified', {
+    description: result.message,
+    id: 'shoko-import',
+    action: { label: 'Review', onClick: () => router.push('/activity?tab=shoko') },
+  })
+})
 watch(() => auth.authenticated, signedIn => {
   if (signedIn) {
     socket.connect()

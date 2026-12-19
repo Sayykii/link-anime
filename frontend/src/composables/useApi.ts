@@ -1,4 +1,4 @@
-import type { Decision, Activity, Gap, ShokoReview, ImportState, LinkBatch, HistoryFile, HealthReport, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
+import type { Decision, Activity, Gap, ShokoReview, ImportState, LinkBatch, HistoryFile, HealthReport, RepairRequest, RepairPlan, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
 
 export class ApiError extends Error {
   status: number
@@ -79,6 +79,8 @@ export function useApi() {
     batchFiles: (id: string) => request<HistoryFile[]>('GET', `/history/batches/${encodeURIComponent(id)}`),
     undoBatch: (id: string, fileIds: number[]) =>
       request<LinkResult>('POST', `/history/batches/${encodeURIComponent(id)}/undo`, { fileIds }),
+    previewRepair: (input: RepairRequest) => request<RepairPlan>('POST', '/library/repairs/preview', input),
+    applyRepair: (input: RepairRequest) => request<RepairPlan>('POST', '/library/repairs/apply', input),
     health: () => request<HealthReport>('GET', '/library/health'),
 
     // Settings

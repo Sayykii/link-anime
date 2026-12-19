@@ -55,6 +55,8 @@ func TestReviewAndCorrect(t *testing.T) {
 			} else {
 				fmt.Fprint(w, original)
 			}
+		case "/api/v3/Episode":
+			fmt.Fprint(w, `{"Total":1,"List":[{"IDs":{"ID":20,"ParentSeries":1},"AniDB":{"EpisodeNumber":1,"Type":"Episode"}}]}`)
 		case "/api/v3/Episode/22":
 			fmt.Fprint(w, `{"IDs":{"ID":22,"ParentSeries":2}}`)
 		case "/api/v3/File/7/Link":
@@ -98,7 +100,73 @@ func TestReviewAndCorrect(t *testing.T) {
 	}
 	link.Size = 90
 	rows, err = c.Review([]LocalLink{link}, nil, false)
-	if err != nil || rows[0].Status != "not-found" || rows[0].ID != 0 {
+	if err != nil || rows[0].Status != "size-mismatch" || rows[0].ID != 0 {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestVerifyEpisodeIndexAndDuplicates(t *testing.T) {
+	var incomplete bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.Method != "GET" || r.URL.Path != "/api/v3/Episode" || q.Get("includeMissing") != "False" || q.Get("includeDataFrom") != "AniDB" {
+			t.Error("wrong request", r.URL)
+		}
+		if q.Get("page") == "1" {
+			fmt.Fprint(w, `{"Total":2,"List":[{"IDs":{"ID":1,"ParentSeries":2}}]}`)
+			return
+		}
+		if incomplete {
+			fmt.Fprint(w, `{"Total":2,"List":[]}`)
+			return
+		}
+		fmt.Fprint(w, `{"Total":2,"List":[{"IDs":{"ID":2,"ParentSeries":2},"AniDB":{"EpisodeNumber":43,"Type":"Episode","Title":"Start"}}]}`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "test")
+	rows := []FileReview{
+		{Path: "S02E01.mkv", Status: "recognized", Matches: []Reference{{Series: 2, Episode: 2}}},
+		{Path: "alternate.mkv", Status: "recognized", Matches: []Reference{{Series: 2, Episode: 2}, {Series: 2, Episode: 1}}},
+		{Path: "ignored.mkv", Status: "ignored", Matches: []Reference{{Series: 2, Episode: 2}}},
+		{Path: "other.mkv", Status: "recognized", Matches: []Reference{{Series: 3, Episode: 1}}},
+		{Path: "missing.mkv", Status: "recognized", Matches: []Reference{{Series: 2, Episode: 3}}},
+	}
+	if err := c.verifyEpisodes(rows); err != nil {
+		t.Fatal(err)
+	}
+	if !rows[0].NeedsReview() || rows[0].Status != "recognized" || len(rows[0].Duplicates) != 1 || rows[0].Duplicates[0] != rows[1].Path || *rows[0].Matches[0].Number != 43 || rows[0].Matches[0].Title != "Start" {
+		t.Fatal(rows)
+	}
+	if rows[2].NeedsReview() || rows[3].Status != "unverified" || rows[4].Status != "unverified" {
+		t.Fatal(rows)
+	}
+	incomplete = true
+	if err := c.verifyEpisodes(rows); err == nil {
+		t.Fatal("accepted incomplete page")
+	}
+}
+
+func TestReviewIncludesExternalDuplicateButSkipsUnrelatedFiles(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/File":
+			fmt.Fprint(w, `{"Total":3,"List":[
+                {"ID":1,"Size":12,"Locations":[{"RelativePath":"Blue/A.mkv"}],"SeriesIDs":[{"SeriesID":{"ID":1},"EpisodeIDs":[{"ID":10}]}]},
+                {"ID":2,"Size":15,"Locations":[{"RelativePath":"Other/B.mkv"}],"SeriesIDs":[{"SeriesID":{"ID":1},"EpisodeIDs":[{"ID":10}]}]},
+                {"ID":3,"Size":20,"Locations":[{"RelativePath":"Other/C.mkv"}],"SeriesIDs":[{"SeriesID":{"ID":1},"EpisodeIDs":[{"ID":11}]}]}
+            ]}`)
+		case "/api/v3/Episode":
+			fmt.Fprint(w, `{"Total":2,"List":[{"IDs":{"ID":10,"ParentSeries":1}},{"IDs":{"ID":11,"ParentSeries":1}}]}`)
+		case "/api/v3/Series":
+			fmt.Fprint(w, `{"Total":1,"List":[{"IDs":{"ID":1},"Name":"Blue"}]}`)
+		default:
+			t.Error(r.URL)
+		}
+	}))
+	defer srv.Close()
+	link := LocalLink{Path: "/shows/Blue/A.mkv", Relative: "Blue/A.mkv", Batch: "abc", Size: 12}
+	rows, err := New(srv.URL, "test").Review([]LocalLink{link}, nil, true)
+	if err != nil || len(rows) != 2 || len(rows[0].Duplicates) != 1 || rows[0].Duplicates[0] != "Other/B.mkv" || rows[1].ID != 2 {
 		t.Fatal(rows, err)
 	}
 }

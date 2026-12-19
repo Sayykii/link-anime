@@ -353,7 +353,7 @@ export interface ReleaseMapping {
   seasonMap?: Record<number, number>
 }
 
-export type FileState = 'linked' | 'undone' | 'missing-source' | 'missing-link' | 'mismatch' | 'replaced' | 'unverified'
+export type FileState = 'missing-both' | 'linked' | 'undone' | 'missing-source' | 'missing-link' | 'mismatch' | 'replaced' | 'unverified'
 
 export interface HistoryFile {
   id: number
@@ -364,7 +364,50 @@ export interface HistoryFile {
   status: FileState
 }
 
+export interface CheckedFile extends HistoryFile {
+  name: string
+  mediaType: 'series' | 'movie'
+  season: number
+  filenameSeason?: number
+  candidates?: string[]
+  otherLinks?: string[]
+}
+
+export type RepairAction = 'restore' | 'archive' | 'move' | 'reconnect'
+
+export interface RepairRequest {
+  fileId: number
+  action: RepairAction | 'undo'
+  source?: string
+  season?: number
+  name?: string
+  repairId?: number
+  revision?: string
+}
+
+interface RepairChange {
+  fileId: number
+  action: RepairAction
+  oldPath: string
+  newPath: string
+  oldSource: string
+  newSource: string
+}
+
+export interface RepairPlan extends RepairChange {
+  revision: string
+  undo: boolean
+  warning?: string
+}
+
+export interface RepairRecord extends RepairChange {
+  id: number
+  created: string
+}
+
 export interface HealthReport {
+  files: CheckedFile[]
+  repairs: RepairRecord[]
   checked: number
   issues: {
     kind: FileState | 'duplicate-season' | 'untracked' | 'unreadable'
@@ -404,14 +447,16 @@ export interface ShokoReview {
   id: number
   path: string
   batch?: string
-  status: 'unrecognized' | 'recognized' | 'different' | 'not-found' | 'missing-local' | 'ignored' | 'ambiguous'
-  matches: { series: number; episode: number; name: string }[]
+  status: 'unrecognized' | 'recognized' | 'different' | 'not-found' | 'missing-local' | 'ignored' | 'ambiguous' | 'size-mismatch' | 'unverified'
+  matches: { series: number; episode: number; name: string; type?: string; title?: string; number?: number }[]
+  duplicates?: string[]
   expected?: string
   revision?: string
   locations: number
 }
 
 export interface ImportState {
+  verification?: { pending: boolean; failed: boolean; message: string }
   state: string
   progress: number | null
   lastRunAt: string | null

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { History, Loader2, RefreshCw, Search, X } from 'lucide-vue-next'
+import { History, Loader2, RefreshCw, Search, Wrench, X } from 'lucide-vue-next'
 import { useApi } from '@/composables/useApi'
 import { usePersistedRef } from '@/composables/usePersistedRef'
 import { groupHistory } from '@/lib/history'
@@ -10,7 +10,6 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import EmptyState from '@/components/EmptyState.vue'
 import HistoryGroup from '@/components/history/HistoryGroup.vue'
-import HealthDialog from '@/components/history/HealthDialog.vue'
 
 const router = useRouter()
 const api = useApi()
@@ -60,7 +59,7 @@ onMounted(() => load())
         <p class="mt-1 text-sm text-muted-foreground">Expand a batch to inspect its files or undo individual links.</p>
       </div>
       <div class="flex gap-2">
-        <HealthDialog />
+        <Button size="sm" variant="outline" as-child><RouterLink to="/repairs"><Wrench /> Repair center</RouterLink></Button>
         <Button size="sm" variant="outline" :disabled="loading" @click="load(true)"><RefreshCw :class="{ 'animate-spin': loading }" /> Refresh</Button>
       </div>
     </header>

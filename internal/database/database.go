@@ -95,6 +95,16 @@ func migrate() error {
 			file_path   TEXT NOT NULL,
 			source_path TEXT NOT NULL DEFAULT ''
 		)`,
+		`CREATE TABLE IF NOT EXISTS link_repairs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			file_id INTEGER NOT NULL REFERENCES linked_files(id) ON DELETE CASCADE,
+			action TEXT NOT NULL,
+			old_path TEXT NOT NULL, old_source TEXT NOT NULL, old_identity TEXT NOT NULL,
+			new_path TEXT NOT NULL, new_source TEXT NOT NULL, new_identity TEXT NOT NULL,
+			created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			undone INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS repair_file ON link_repairs(file_id, undone, id)`,
 		`CREATE TABLE IF NOT EXISTS rss_rules (
 			id           INTEGER PRIMARY KEY AUTOINCREMENT,
 			name         TEXT NOT NULL,
@@ -157,7 +167,10 @@ func migrate() error {
         UPDATE history SET batch_id='legacy-' || id WHERE batch_id='';
 		CREATE INDEX IF NOT EXISTS history_batch ON history(batch_id);
 		CREATE INDEX IF NOT EXISTS linked_history ON linked_files(history_id);
-		CREATE INDEX IF NOT EXISTS linked_path ON linked_files(file_path);`)
+		CREATE INDEX IF NOT EXISTS linked_path ON linked_files(file_path);
+        CREATE VIEW IF NOT EXISTS current_links AS
+        SELECT f.* FROM linked_files f WHERE f.undone=0 AND NOT EXISTS
+        (SELECT 1 FROM linked_files newer WHERE newer.file_path=f.file_path AND newer.id>f.id);`)
 	return err
 }
 

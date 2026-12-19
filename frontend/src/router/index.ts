@@ -40,6 +40,7 @@ const router = createRouter({
       component: () => import('@/views/RSSView.vue'),
     },
     { path: '/missing', name: 'missing', component: () => import('@/views/MissingView.vue') },
+    { path: '/repairs', name: 'repairs', component: () => import('@/views/RepairCenterView.vue') },
     { path: '/activity', name: 'activity', component: () => import('@/views/ActivityView.vue') },
     {
       path: '/history',

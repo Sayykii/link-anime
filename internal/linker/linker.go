@@ -151,12 +151,10 @@ func GetLinkedSourceDirs(downloadDir string) (map[string]LinkedSourceEntry, erro
 
 	// Strategy 1: from linked_files source paths
 	rows, err := database.DB.Query(`
-		SELECT DISTINCT
-			lf.source_path,
-			h.id, h.media_type, h.show_name, h.season
-		FROM linked_files lf
+		SELECT lf.source_path, lf.file_path, h.id, h.media_type
+		FROM current_links lf
 		JOIN history h ON h.id = lf.history_id
-		WHERE lf.source_path != '' AND lf.undone=0
+		WHERE lf.source_path != ''
 		ORDER BY h.id DESC
 	`)
 	if err != nil {
@@ -165,37 +163,48 @@ func GetLinkedSourceDirs(downloadDir string) (map[string]LinkedSourceEntry, erro
 	defer rows.Close()
 
 	for rows.Next() {
-		var sourcePath string
+		var sourcePath, path string
 		var entry LinkedSourceEntry
-		var seasonVal sql.NullInt64
-		if err := rows.Scan(&sourcePath, &entry.ID, &entry.MediaType, &entry.ShowName, &seasonVal); err != nil {
-			continue
+		if err := rows.Scan(&sourcePath, &path, &entry.ID, &entry.MediaType); err != nil {
+			return nil, err
 		}
-		if seasonVal.Valid {
-			s := int(seasonVal.Int64)
-			entry.Season = &s
+		name, season := linkDestination(path, entry.MediaType)
+		entry.ShowName = name
+		if season >= 0 {
+			entry.Season = &season
 		}
 
 		// Extract the top-level download item name from the source path
 		// For folders: /downloads/Some.Anime.S01/ep01.mkv -> "Some.Anime.S01"
 		// For files:   /downloads/ep01.mkv -> "ep01.mkv"
 		rel, err := filepath.Rel(downloadDir, sourcePath)
-		if err != nil {
+		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
 		parts := strings.SplitN(rel, string(filepath.Separator), 2)
 		dirName := parts[0]
 
-		if _, exists := result[dirName]; !exists {
+		if previous, exists := result[dirName]; exists {
+			if previous.ShowName != entry.ShowName {
+				previous.ShowName = "Multiple destinations"
+				previous.Season = nil
+			} else if previous.Season != nil && (entry.Season == nil || *previous.Season != *entry.Season) {
+				previous.Season = nil
+			}
+			result[dirName] = previous
+		} else {
 			result[dirName] = entry
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	// Strategy 2: fall back to history.source for entries not covered above
 	rows2, err := database.DB.Query(`
 		SELECT id, media_type, show_name, season, source
 		FROM history
-		WHERE source != '' AND (NOT EXISTS (SELECT 1 FROM linked_files WHERE history_id=history.id) OR EXISTS (SELECT 1 FROM linked_files WHERE history_id=history.id AND undone=0 AND source_path=''))
+		WHERE source != '' AND (NOT EXISTS (SELECT 1 FROM linked_files WHERE history_id=history.id) OR EXISTS (SELECT 1 FROM current_links WHERE history_id=history.id AND source_path=''))
 		ORDER BY id DESC
 	`)
 	if err != nil {

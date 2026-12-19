@@ -3,6 +3,7 @@ import type { HistoryEntry } from './types'
 export const fileLabels = {
   linked: 'Linked',
   undone: 'Removed',
+  'missing-both': 'Both paths missing',
   'missing-source': 'Missing source',
   'missing-link': 'Missing library file',
   mismatch: 'Different files',

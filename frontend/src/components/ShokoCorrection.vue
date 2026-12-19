@@ -68,7 +68,7 @@ async function submit() {
 
 <template>
   <Dialog open @update:open="open => { if (!open && !busy) emit('close') }">
-    <DialogContent class="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+    <DialogContent class="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-lg">
       <DialogHeader>
         <DialogTitle>Review Shoko match</DialogTitle>
         <DialogDescription>Changes apply to Shoko file #{{ file.id }} in {{ file.locations }} location{{ file.locations === 1 ? '' : 's' }}. Library paths stay in place.</DialogDescription>
@@ -78,7 +78,9 @@ async function submit() {
         <p v-if="!file.matches.length">No current episode match.</p>
         <p v-for="match in file.matches" :key="match.episode" class="wrap-anywhere">Current match · {{ match.name || 'Series #' + match.series }} · {{ currentLabels.get(match.episode) || 'Shoko episode ID ' + match.episode }}</p>
       </div>
+      <p v-if="file.duplicates?.length" class="text-sm text-amber-700 dark:text-amber-400">Other files match this episode. Compare the releases before changing this assignment.</p>
       <template v-if="confirm">
+        <p class="text-sm text-muted-foreground">This sends a request to Shoko. Local repair undo cannot reverse it.</p>
         <p v-if="confirm === 'rescan'" class="text-sm">Ask Shoko to identify this file again? Automatic matching may change the current assignment.</p>
         <div v-else class="space-y-2 text-sm">
           <p>{{ file.matches.length ? 'Replace the current assignment in Shoko with this episode?' : 'Assign this file to the selected episode in Shoko?' }}</p>

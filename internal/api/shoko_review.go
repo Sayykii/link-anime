@@ -44,13 +44,12 @@ func (s *Server) review(c *shoko.Client, refresh bool) ([]shoko.FileReview, erro
 	if err != nil {
 		return nil, err
 	}
-	rows, err := database.DB.Query(`SELECT f.file_path,h.batch_id,h.media_type,h.timestamp>=datetime('now','-15 minutes') FROM linked_files f
- JOIN history h ON f.history_id=h.id WHERE f.undone=0 ORDER BY f.id DESC`)
+	rows, err := database.DB.Query(`SELECT f.file_path,h.batch_id,h.media_type,h.timestamp>=datetime('now','-15 minutes') FROM current_links f
+ JOIN history h ON f.history_id=h.id ORDER BY f.id DESC`)
 	if err != nil {
 		return nil, err
 	}
 	var links []shoko.LocalLink
-	seen := map[string]bool{}
 	for rows.Next() {
 		var path, batch, kind string
 		var recent bool
@@ -58,10 +57,7 @@ func (s *Server) review(c *shoko.Client, refresh bool) ([]shoko.FileReview, erro
 			rows.Close()
 			return nil, err
 		}
-		if seen[path] {
-			continue
-		}
-		seen[path] = true
+
 		root := roots.Shows
 		if kind == "movie" {
 			root = roots.Movies
@@ -78,6 +74,9 @@ func (s *Server) review(c *shoko.Client, refresh bool) ([]shoko.FileReview, erro
 	}
 	// Release SQLite before touching mounted storage or Shoko.
 	for i, l := range links {
+		if !roots.LibraryPath(l.Path) {
+			continue
+		}
 		if info, err := os.Lstat(l.Path); err == nil && info.Mode().IsRegular() {
 			links[i].Size = info.Size()
 		}
@@ -94,9 +93,6 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		jsonError(w, err.Error(), 502)
 		return
-	}
-	if _, problems := reviewCounts(list); problems == 0 {
-		database.Resolve("shoko", "verification")
 	}
 	jsonOK(w, list)
 }
@@ -134,7 +130,16 @@ func (s *Server) handleImportStatus(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), 502)
 		return
 	}
-	jsonOK(w, status)
+	s.importMu.Lock()
+	verification := s.importCheck
+	s.importMu.Unlock()
+	if verification.client != c {
+		verification = importCheck{}
+	}
+	jsonOK(w, struct {
+		shoko.ImportState
+		Verification importCheck `json:"verification"`
+	}{status, verification})
 }
 
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +162,7 @@ func (s *Server) queueImport(c *shoko.Client) error {
 	s.importMu.Lock()
 	defer s.importMu.Unlock()
 	s.importGeneration++
+	s.importCheck = importCheck{client: c, Pending: true, Message: "Import queued. Waiting for Shoko to identify files."}
 	s.scheduleVerification(c, s.importGeneration, 0)
 	return nil
 }
@@ -167,7 +173,7 @@ func reviewCounts(list []shoko.FileReview) (int, int) {
 		if row.Batch == "" || row.Status == "ignored" {
 			continue
 		}
-		if row.Status == "recognized" {
+		if !row.NeedsReview() {
 			verified++
 		} else {
 			issues++
@@ -176,8 +182,66 @@ func reviewCounts(list []shoko.FileReview) (int, int) {
 	return verified, issues
 }
 
-// Wait for the scheduled scan before checking episode associations. Hashing
-// and identification can continue after the import job returns to Idle.
+type importCheck struct {
+	client  *shoko.Client
+	Pending bool   `json:"pending"`
+	Failed  bool   `json:"failed"`
+	Message string `json:"message"`
+}
+
+// The scheduled job can finish before hashing does. Retry recent unmatched
+// files without waiting on old gaps that predate this linking session.
+func (s *Server) checkImport(c *shoko.Client, last bool) importCheck {
+	result := importCheck{client: c}
+	retry := func(message string) importCheck {
+		result.Message = message
+		result.Pending = !last
+		result.Failed = last
+		return result
+	}
+	state, err := c.ImportStatus()
+	if err != nil {
+		return retry(err.Error())
+	}
+	switch strings.ToLower(state.State) {
+	case "failed", "cancelled", "canceled", "error":
+		result.Failed = true
+		result.Message = "Shoko reported import state " + state.State + ". Check Shoko before retrying."
+		return result
+	case "idle":
+	default:
+		return retry("Shoko is still processing files (" + state.State + "). Check again after the scan finishes.")
+	}
+	list, err := s.review(c, true)
+	if err != nil {
+		return retry(err.Error())
+	}
+	verified, issues := reviewCounts(list)
+	recent, matched, pending := 0, 0, 0
+	for _, row := range list {
+		if !row.Recent || row.Status == "ignored" {
+			continue
+		}
+		recent++
+		if !row.NeedsReview() {
+			matched++
+		}
+		switch row.Status {
+		case "not-found", "unrecognized", "unverified", "size-mismatch":
+			pending++
+		}
+	}
+	if pending > 0 {
+		return retry(fmt.Sprintf("%d of %d recent links verified. Still waiting for identification on %d.", matched, recent, pending))
+	}
+	result.Message = fmt.Sprintf("%d verified · %d to review across the library", verified, issues)
+	if recent > 0 {
+		result.Message = fmt.Sprintf("%d of %d recent links verified. ", matched, recent) + result.Message
+	}
+	result.Failed = issues > 0
+	return result
+}
+
 func (s *Server) scheduleVerification(c *shoko.Client, generation int64, attempt int) {
 	if s.verification != nil {
 		s.verification.Stop()
@@ -187,38 +251,24 @@ func (s *Server) scheduleVerification(c *shoko.Client, generation int64, attempt
 		if s.Shoko.Load() != c {
 			return
 		}
-		state, err := c.ImportStatus()
-		last := attempt == len(delay)-1
-		waiting := state.State != "Idle"
-		var verified, issues int
-		var pending bool
-		if !waiting || last {
-			var list []shoko.FileReview
-			list, err = s.review(c, true)
-			verified, issues = reviewCounts(list)
-			for _, row := range list {
-				if row.Recent && (row.Status == "not-found" || row.Status == "unrecognized") {
-					pending = true
-					break
-				}
-			}
-			if err == nil && s.Hub != nil && s.Shoko.Load() == c {
-				s.Hub.Broadcast(models.WSMessage{Type: "shoko_verified"})
-			}
-		}
+		result := s.checkImport(c, attempt == len(delay)-1)
 		s.importMu.Lock()
 		defer s.importMu.Unlock()
 		if s.Shoko.Load() != c || generation != s.importGeneration {
 			return
 		}
-		if !last && (waiting || err != nil || pending) {
+		s.importCheck = result
+		if result.Pending {
 			s.scheduleVerification(c, generation, attempt+1)
 			return
 		}
-		if err != nil {
-			database.Record("shoko", "verification", "Could not verify Shoko matches", err.Error(), reviewPage, true)
-			return
+		title := "Shoko matches verified"
+		if result.Failed {
+			title = "Shoko verification needs attention"
 		}
-		database.Record("shoko", "verification", "Library recognition checked", fmt.Sprintf("%d recognized · %d to review", verified, issues), reviewPage, issues > 0)
+		database.Record("shoko", "verification", title, result.Message, reviewPage, result.Failed)
+		if s.Hub != nil {
+			s.Hub.Broadcast(models.WSMessage{Type: "shoko_verified", Data: result})
+		}
 	})
 }

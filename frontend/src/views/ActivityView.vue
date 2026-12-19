@@ -64,7 +64,7 @@ async function dismiss(id: number) {
 watch([review, attention, kind], () => { events.value = []; load() }, { immediate: true })
 const refresh = useDebounceFn(() => { if (!loading.value && events.value.length <= 50) load() }, 600)
 const socket = useWebSocket()
-for (const event of ['rss_match', 'download_complete', 'link:complete', 'shoko_import']) socket.on(event, refresh)
+for (const event of ['rss_match', 'download_complete', 'link:complete', 'shoko_import', 'shoko_verified']) socket.on(event, refresh)
 useIntervalFn(() => { if (!document.hidden && !review.value) refresh() }, 30000)
 </script>
 

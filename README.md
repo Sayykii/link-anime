@@ -15,7 +15,7 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 - **Library browser** searches local folders and the Shoko catalog, shows missing episodes and lets you inspect files before unlinking
 - **Hardlink safety** — warns before removing files that are the last remaining copy (nlink=1)
 - **History** groups links by batch and lets you undo a whole batch or individual files
-- **Check links** reports missing files, changed hardlinks, untracked videos and duplicate season folders
+- **Repair center** compares local hardlinks and Shoko matches, previews individual repairs and lets you undo local changes
 - **Missing episodes** separates aired episodes from upcoming and undated ones, with transfer progress and editable Nyaa searches
 - **qBittorrent integration** shows live progress, pause and resume controls, stalled downloads and errors
 - **RSS Watch** previews ranked releases and supports approval before downloading, automatic linking and retries
@@ -36,7 +36,17 @@ To correct a completed link, expand its batch in **History**, check the files an
 
 After undoing a whole batch, choose **Review again** to reopen its downloads in the wizard. For a partial undo, select the affected download in **Link**. Turn on linked downloads if the source is hidden.
 
-Use **Check links** in Library or History to inspect problems. This scan is read-only. Untracked videos can include files you added yourself.
+### Repair center
+
+Open **Repair center** from the sidebar, Library or History. **Scan again** checks the current owner of each recorded path, looks for matching hardlinks on disk and checks Shoko separately. The scan is read-only. Local checks work without Shoko.
+
+- **Reconnect source** updates the saved download path only when the replacement and library video are the same physical file. A similar name or size is insufficient.
+- **Restore link** recreates a missing library link from its recorded download. Check the source carefully when an older record has no saved file identity. If the file already exists elsewhere in the library, inspect that path first.
+- **Archive record** retires a missing library path without deleting any files. Check that the library and download mounts are online first.
+- **Move link** changes the folder or season of one verified hardlink. Use **All links** to correct a file even if the scan did not flag it. History retains the original batch details.
+- **Untracked** lists videos without active history, including intentional imports. **Review match** opens the separate Shoko editor. Duplicate episode warnings can represent alternate releases.
+
+Choose **Preview changes** and verify both paths before confirming. The app rechecks the files and refuses occupied destinations. **Undo** lets you review the most recent local repair for each file and step back in order while the paths are still safe. Local repairs leave Shoko alone. After moving or restoring a link, use **Shoko import** to queue a scan when ready.
 
 ## Finding and tracking episodes
 
@@ -56,7 +66,9 @@ The app follows the configured qBittorrent category and tracks a release by torr
 
 Use **Activity → Timeline** for alerts and retries. Dismissing an alert leaves the underlying match or transfer unchanged. Use **Activity → Shoko review** to check import progress and episode matches. An idle job alone does not establish that a file was recognized.
 
-Shoko review compares active History entries by relative path and size, then reads Shoko's episode references. Use **Refresh** after long imports. A series warning can be intentional for a folder containing several seasons or series. Review the file, current assignment and affected locations before confirming a rescan or correction. These actions change Shoko and may require admin permissions. Use Shoko's editor for multi-episode assignments. History undo only removes library links.
+Shoko review compares active History entries by relative path and size, then checks the linked episode IDs against Shoko's series and local episodes. The app checks recent links again while identification is pending. A timeout or failed lookup appears in Activity. Use **Refresh** after long imports.
+
+A **Check season** hint compares an explicit `S02E01` filename with its library folder. AniDB can number episodes continuously across seasons, so its episode number is shown for comparison only. A series warning can be intentional for a folder containing several seasons or series. Review the file, current assignment and affected locations before confirming a rescan or correction. These actions change Shoko and may require admin permissions. Use Shoko's editor for multi-episode assignments. History undo only removes library links.
 
 ## Stack
 

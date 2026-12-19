@@ -191,43 +191,105 @@ type HealthIssue struct {
 	Related string `json:"related,omitempty"`
 	BatchID string `json:"batchId,omitempty"`
 }
+type CheckedFile struct {
+	HistoryFile
+	MediaType      string   `json:"mediaType"`
+	Name           string   `json:"name"`
+	Season         int      `json:"season"`
+	FilenameSeason *int     `json:"filenameSeason,omitempty"`
+	Candidates     []string `json:"candidates,omitempty"`
+	OtherLinks     []string `json:"otherLinks,omitempty"`
+}
+
 type Health struct {
-	Checked int           `json:"checked"`
-	Issues  []HealthIssue `json:"issues"`
+	Files   []CheckedFile  `json:"files"`
+	Repairs []RepairRecord `json:"repairs"`
+	Checked int            `json:"checked"`
+	Issues  []HealthIssue  `json:"issues"`
+}
+
+// A file may have moved independently of its original history batch.
+func linkDestination(path, kind string) (string, int) {
+	dir := filepath.Dir(path)
+	if kind == "series" {
+		if n := scanner.SeasonNumber(filepath.Base(dir)); n >= 0 {
+			return filepath.Base(filepath.Dir(dir)), n
+		}
+	}
+	return filepath.Base(dir), -1
 }
 
 // CheckHealth is read-only. Report untracked videos separately because these
 // may be intentional library imports rather than failed link operations.
 func (r Roots) CheckHealth() (Health, error) {
-	report := Health{Issues: []HealthIssue{}}
+	report := Health{Issues: []HealthIssue{}, Files: []CheckedFile{}}
 	tracked := map[string]bool{}
-	rows, err := database.DB.Query(`SELECT f.file_path,f.source_path,f.identity,h.batch_id
- FROM linked_files f JOIN history h ON h.id=f.history_id
- WHERE f.undone=0 ORDER BY f.id DESC`)
+	rows, err := database.DB.Query(`SELECT f.id,f.history_id,f.file_path,f.source_path,f.identity,h.batch_id,h.media_type
+ FROM current_links f JOIN history h ON h.id=f.history_id ORDER BY f.id DESC`)
 	if err != nil {
 		return report, err
 	}
-	var records []HistoryFile
 	for rows.Next() {
-		var f HistoryFile
-		if err := rows.Scan(&f.FilePath, &f.SourcePath, &f.identity, &f.BatchID); err != nil {
+		var f CheckedFile
+		if err := rows.Scan(&f.ID, &f.HistoryID, &f.FilePath, &f.SourcePath, &f.identity, &f.BatchID, &f.MediaType); err != nil {
 			rows.Close()
 			return report, err
 		}
-		if !tracked[f.FilePath] {
-			records = append(records, f)
-			tracked[f.FilePath] = true
-		}
+		report.Files = append(report.Files, f)
+		tracked[f.FilePath] = true
 	}
 	if err := rows.Err(); err != nil {
 		return report, err
 	}
-	// Release the single SQLite connection before walking a large library.
-	for _, f := range records {
+	report.Repairs, err = latestRepairs()
+	if err != nil {
+		return report, err
+	}
+	// Index only the files that need help. A matching name or size alone
+	// must never qualify a replacement download.
+	downloads, library := map[string][]int{}, map[string][]int{}
+	for i := range report.Files {
+		f := &report.Files[i]
 		report.Checked++
-		if status := r.status(f); status != "linked" {
-			report.Issues = append(report.Issues, HealthIssue{status, f.FilePath, f.SourcePath, f.BatchID})
+		f.Status = r.status(f.HistoryFile)
+		f.Name, f.Season = linkDestination(f.FilePath, f.MediaType)
+		if f.Season >= 0 {
+			if n, ok := scanner.FilenameSeason(filepath.Base(f.FilePath)); ok && n != f.Season {
+				f.FilenameSeason = &n
+			}
 		}
+		switch f.Status {
+		case "missing-source", "mismatch":
+			if key := videoIdentity(r.rootFor(f.MediaType), f.FilePath); key != "" {
+				downloads[key] = append(downloads[key], i)
+			}
+		case "missing-link":
+			if key := videoIdentity(r.Downloads, f.SourcePath); key != "" {
+				library[key] = append(library[key], i)
+			} else if within(r.Downloads, f.SourcePath) {
+				if _, err := os.Lstat(f.SourcePath); os.IsNotExist(err) {
+					f.Status = "missing-both"
+				}
+			}
+		}
+		if f.Status != "linked" {
+			report.Issues = append(report.Issues, HealthIssue{f.Status, f.FilePath, f.SourcePath, f.BatchID})
+		}
+	}
+	if len(downloads) > 0 && r.Downloads != "" {
+		filepath.WalkDir(r.Downloads, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				report.Issues = append(report.Issues, HealthIssue{Kind: "unreadable", Path: path})
+				return nil
+			}
+			for _, i := range downloads[entryIdentity(d)] {
+				f := &report.Files[i]
+				if f.FilePath != path {
+					f.Candidates = append(f.Candidates, path)
+				}
+			}
+			return nil
+		})
 	}
 	seasons := map[string]string{}
 	for _, root := range []string{r.Shows, r.Movies} {
@@ -238,6 +300,14 @@ func (r Roots) CheckHealth() (Health, error) {
 			if err != nil {
 				report.Issues = append(report.Issues, HealthIssue{Kind: "unreadable", Path: path})
 				return nil
+			}
+			if len(library) > 0 {
+				for _, i := range library[entryIdentity(d)] {
+					f := &report.Files[i]
+					if f.SourcePath != path {
+						f.OtherLinks = append(f.OtherLinks, path)
+					}
+				}
 			}
 			if d.IsDir() {
 				if root == r.Shows && filepath.Dir(filepath.Dir(path)) == filepath.Clean(root) {
@@ -260,4 +330,13 @@ func (r Roots) CheckHealth() (Health, error) {
 		}
 	}
 	return report, nil
+}
+
+func entryIdentity(d fs.DirEntry) string {
+	if d.Type().IsRegular() && scanner.IsVideo(d.Name()) {
+		if info, err := d.Info(); err == nil && info.Mode().IsRegular() {
+			return identity(info)
+		}
+	}
+	return ""
 }

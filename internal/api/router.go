@@ -32,6 +32,7 @@ type Server struct {
 	importTimer      *time.Timer
 	verification     *time.Timer
 	importGeneration int64
+	importCheck      importCheck
 }
 
 // NewRouter creates the chi router with all routes and middleware.
@@ -84,6 +85,8 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 			r.Get("/history/batches/{id}", s.handleBatchFiles)
 			r.Post("/history/batches/{id}/undo", s.handleBatchUndo)
 			r.Get("/library/health", s.handleHealth)
+			r.Post("/library/repairs/preview", s.repairHandler(false))
+			r.Post("/library/repairs/apply", s.repairHandler(true))
 
 			// Settings
 			r.Get("/settings", s.handleGetSettings)

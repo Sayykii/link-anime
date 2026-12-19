@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"link-anime/internal/database"
 	"link-anime/internal/linker"
 	"link-anime/internal/models"
 
@@ -127,4 +128,32 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOK(w, report)
+}
+
+func (s *Server) repairHandler(apply bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var input linker.RepairRequest
+		if json.NewDecoder(r.Body).Decode(&input) != nil || input.FileID <= 0 || apply && input.Revision == "" {
+			jsonError(w, "choose a file and preview the repair first", 400)
+			return
+		}
+		roots := s.linkRoots()
+		run := roots.PreviewRepair
+		if apply {
+			run = roots.ApplyRepair
+		}
+		plan, err := run(input)
+		if err != nil {
+			jsonError(w, err.Error(), 409)
+			return
+		}
+		if apply {
+			title := "Library repair applied"
+			if plan.Undo {
+				title = "Library repair undone"
+			}
+			database.Record("link", "repair/"+strconv.FormatInt(input.FileID, 10), title, plan.Action+" · "+plan.NewPath, "/repairs", false)
+		}
+		jsonOK(w, plan)
+	}
 }
