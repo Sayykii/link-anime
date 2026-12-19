@@ -120,6 +120,7 @@ func (c *Client) inventory(opts readOptions, details bool) (fileInventory, error
 // SeriesSummary is the browse index. Keep full descriptions, image collections
 // and other detail-only data out of both the cache and the library response.
 type SeriesSummary struct {
+	AniDB     int      `json:"anidb,omitempty"`
 	Aliases   []string `json:"aliases,omitempty"`
 	ID        int      `json:"id"`
 	Name      string   `json:"name"`
@@ -136,7 +137,7 @@ type SeriesSummary struct {
 }
 
 func summarize(series *ShokoSeries) SeriesSummary {
-	s := SeriesSummary{ID: series.IDs.ID, Name: series.Name, Local: series.Sizes.Local.Episodes,
+	s := SeriesSummary{ID: series.IDs.ID, AniDB: series.IDs.AniDB, Name: series.Name, Local: series.Sizes.Local.Episodes,
 		Total: series.Sizes.Total.Episodes, Missing: series.Sizes.Missing.Episodes, Watched: series.Sizes.Watched.Episodes}
 	if uid := GetPreferredPoster(series); uid != "" {
 		s.PosterURL = "/api/shoko/image/" + uid

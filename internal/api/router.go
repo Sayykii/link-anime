@@ -11,6 +11,7 @@ import (
 	"link-anime/internal/config"
 	"link-anime/internal/notify"
 	"link-anime/internal/qbit"
+	"link-anime/internal/rankings"
 	"link-anime/internal/recovery"
 	"link-anime/internal/rss"
 	"link-anime/internal/scanner"
@@ -36,6 +37,7 @@ type Server struct {
 	indexOnce      sync.Once
 	index          *scanner.Index
 	scanWake       chan struct{}
+	Guides         *rankings.Manager
 	Tasks          *tasks.Queue
 	started        time.Time
 
@@ -140,6 +142,7 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 
 			// Nyaa
 			r.Get("/nyaa/search", s.handleNyaaSearch)
+			r.With(sessionOnly).Post("/discovery/guides", s.handleGuides)
 
 			// Shoko
 			r.Get("/shoko/gaps", s.handleGaps)

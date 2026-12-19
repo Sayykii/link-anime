@@ -59,3 +59,13 @@ func TestFolderMatchEvidence(t *testing.T) {
 		t.Fatalf("unexpected matches: %+v", matches)
 	}
 }
+
+func TestCatalogExposesAniDBIDForGuideLookup(t *testing.T) {
+	var series ShokoSeries
+	series.IDs.ID = 5
+	series.IDs.AniDB = 42
+	result := summarize(&series)
+	if result.AniDB != 42 || result.ID != 5 {
+		t.Fatal("mixed catalog and external ids", result)
+	}
+}

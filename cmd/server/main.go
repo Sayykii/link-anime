@@ -18,6 +18,7 @@ import (
 	"link-anime/internal/database"
 	"link-anime/internal/monitor"
 	"link-anime/internal/notify"
+	"link-anime/internal/rankings"
 	"link-anime/internal/recovery"
 	"link-anime/internal/rss"
 	"link-anime/internal/scanner"
@@ -75,6 +76,7 @@ func main() {
 		Config:   cfg,
 		Hub:      hub,
 		Recovery: backups,
+		Guides:   rankings.New(cfg.DataDir),
 	}
 
 	// Initialize integration clients from DB settings (first) or env vars (fallback).
@@ -84,6 +86,8 @@ func main() {
 	stopBackups := server.StartBackups()
 	defer stopBackups()
 	defer stopOperations()
+	stopGuides := server.Guides.Start()
+	defer stopGuides()
 
 	// Helper to prefer DB settings over config defaults
 	settingOr := func(key, fallback string) string {
