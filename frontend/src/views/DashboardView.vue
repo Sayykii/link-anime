@@ -1,348 +1,216 @@
 <script setup lang="ts">
-import { onMounted, ref, computed } from 'vue'
+import { computed } from 'vue'
+import { useAsyncState } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { useLibraryStore } from '@/stores/library'
-import { useApi } from '@/composables/useApi'
-import { formatSize, seriesPosterUrl, dashboardPosterUrl } from '@/lib/utils'
-import type { ShokoDashboard } from '@/lib/types'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { useTransfers } from '@/stores/transfers'
+import { ApiError, useApi } from '@/composables/useApi'
+import { useWebSocket } from '@/composables/useWebSocket'
+import { formatSize, formatSpeed, formatEta, dashboardPosterUrl } from '@/lib/utils'
+import { groupDownloads, needsLink } from '@/lib/downloads'
+import type { DownloadItem } from '@/lib/types'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
+import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  Tv,
-  Film,
-  HardDrive,
-  Hash,
-  Layers,
-  Link,
-  Eye,
-  Clock,
-  AlertCircle,
-  Play,
-  Calendar,
-  Loader2,
-} from 'lucide-vue-next'
+import { ArrowRight, CalendarDays, CheckCircle, Clock, Download, FolderOpen, Layers, Link, RefreshCw, Tv } from 'lucide-vue-next'
 
 const api = useApi()
-const library = useLibraryStore()
 const router = useRouter()
+const library = useLibraryStore()
+const transfers = useTransfers()
+const { on } = useWebSocket()
 
-const dashboard = ref<ShokoDashboard | null>(null)
-const shokoAvailable = ref(false)
-const loading = ref(true)
+// Load each panel independently. Optional integrations can take much longer than local scans.
+const { state: downloads, error: downloadError, execute: readDownloads } = useAsyncState(api.getDownloads, null)
+const { state: history, error: historyError, execute: readHistory } = useAsyncState(() => api.getHistory(5), null)
+const { state: local, error: localError, execute: readStats } = useAsyncState(api.getStats, null)
+const { state: dashboard, error: shokoError, execute: readShoko } = useAsyncState(api.shokoDashboard, null)
+const { state: rules, error: rssError, execute: readRules } = useAsyncState(api.listRSSRules, null)
 
-onMounted(async () => {
-  // Fetch basic stats in parallel with Shoko dashboard
-  const local = library.fetchStats()
+function refresh() {
+  readDownloads()
+  readStats()
+  readHistory()
+  readShoko()
+  readRules()
+  transfers.refresh()
+}
+on('download_complete', () => readDownloads())
+on('autolink_complete', () => { readDownloads(); readHistory(); readStats() })
 
-  try {
-    const data = await api.shokoDashboard()
-    dashboard.value = data
-    shokoAvailable.value = !!data.stats
-  } catch {
-    // Shoko not configured — fall back to basic stats
-    shokoAvailable.value = false
-  } finally {
-    if (!shokoAvailable.value) await local
-    loading.value = false
-  }
-})
-
+const ready = computed(() => (downloads.value ?? []).filter(needsLink))
+const groups = computed(() => groupDownloads(ready.value))
 const stats = computed(() => dashboard.value?.stats)
-const recentlyAdded = computed(() => dashboard.value?.recentlyAdded?.slice(0, 8) ?? [])
-const continueWatching = computed(() => dashboard.value?.continueWatching?.slice(0, 8) ?? [])
-const calendar = computed(() => dashboard.value?.calendar?.slice(0, 10) ?? [])
-
-// Group calendar by day
-const calendarByDay = computed(() => {
-  const groups: Record<string, typeof calendar.value> = {}
-  for (const ep of calendar.value) {
-    const day = ep.AirDate ?? 'Unknown'
-    if (!groups[day]) groups[day] = []
-    groups[day].push(ep)
-  }
-  return groups
+const missing = computed(() => stats.value?.MissingEpisodesCollecting)
+const unavailable = computed(() => dashboard.value?.unavailable ?? [])
+const shokoOff = computed(() => shokoError.value instanceof ApiError && shokoError.value.status === 400)
+const shokoStatus = computed(() => {
+  if (shokoOff.value) return 'Not configured'
+  if (shokoError.value || unavailable.value.length === 4) return 'Unavailable'
+  if (!dashboard.value) return 'Checking'
+  return unavailable.value.length ? 'Partial data' : 'Connected'
 })
+const rssStatus = computed(() => {
+  if (rssError.value) return 'Unavailable'
+  if (!rules.value) return 'Checking'
+  const active = rules.value.filter(rule => rule.enabled)
+  if (!active.length) return 'No active rules'
+  if (active.some(rule => rule.lastCheck && Date.now() - Date.parse(rule.lastCheck) > 30 * 60_000)) return 'Check overdue'
+  if (active.some(rule => !rule.lastCheck)) return 'Awaiting first check'
+  return active.length + (active.length === 1 ? ' active rule' : ' active rules')
+})
+const integrations = computed(() => [
+  { name: 'Shoko', text: shokoStatus.value, to: '/settings', ok: shokoStatus.value === 'Connected' },
+  { name: 'qBittorrent', text: { checking: 'Checking', ready: transfers.live ? 'Live' : 'Connected', unconfigured: 'Not configured', offline: 'Unavailable' }[transfers.status],
+    to: transfers.status === 'ready' ? '/downloads?tab=torrents' : '/settings', ok: transfers.status === 'ready' },
+  { name: 'RSS', text: rssStatus.value, to: '/rss', ok: /^\d/.test(rssStatus.value) },
+])
+const counts = computed(() => stats.value ? [
+  ['Series', stats.value.SeriesCount], ['Files', stats.value.FileCount],
+  ['Watched episodes', stats.value.WatchedEpisodes], ['Library size', formatSize(stats.value.FileSize)],
+] : local.value ? [
+  ['Shows', local.value.shows], ['Seasons', local.value.seasons], ['Episodes', local.value.episodes],
+  ['Movies', local.value.movies], ['Library size', formatSize(local.value.size)],
+] : [])
 
-function formatCalendarDay(dateStr: string): string {
-  if (dateStr === 'Unknown') return dateStr
-  const d = new Date(dateStr + 'T00:00:00')
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const diff = Math.round((d.getTime() - today.getTime()) / 86400000)
-  if (diff === 0) return 'Today'
-  if (diff === 1) return 'Tomorrow'
-  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
+function start(items: DownloadItem[]) {
+  library.pendingSources = items.map(item => item.name)
+  router.push('/link')
 }
 
-function truncate(text: string, max: number): string {
-  return text.length > max ? text.slice(0, max) + '...' : text
+function dateLabel(value?: string) {
+  if (!value) return 'TBA'
+  const date = new Date(value.length === 10 ? value + 'T00:00:00' : value)
+  if (Number.isNaN(date.getTime())) return value
+  if (date.toDateString() === new Date().toDateString()) return 'Today'
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div>
-      <h1 class="font-display text-3xl tracking-wider uppercase">Dashboard</h1>
-      <p class="text-muted-foreground text-sm mt-1">Overview of your anime library</p>
+  <div class="mx-auto max-w-[1500px] space-y-5">
+    <header class="flex flex-wrap items-center justify-between gap-3">
+      <h1 class="text-3xl">Dashboard</h1>
+      <div class="flex items-center gap-2">
+        <Button size="icon" variant="outline" aria-label="Refresh dashboard" @click="refresh"><RefreshCw /></Button>
+        <Button @click="router.push('/link')"><Link /> Link files</Button>
+      </div>
+    </header>
+
+    <nav aria-label="Integrations" class="flex flex-wrap gap-x-5 gap-y-2 text-xs">
+      <RouterLink v-for="service in integrations" :key="service.name" :to="service.to" class="flex items-center gap-2 hover:underline">
+        <span class="size-2 rounded-full" :class="service.ok ? 'bg-emerald-500' : ['Unavailable', 'Partial data', 'Check overdue'].includes(service.text) ? 'bg-amber-500' : 'bg-muted-foreground/50'" />
+        <span class="font-medium">{{ service.name }}</span>
+        <span class="text-muted-foreground">{{ service.text }}</span>
+      </RouterLink>
+    </nav>
+
+    <p v-if="!shokoOff && (shokoError || unavailable.length)" role="status" class="text-sm text-amber-800 dark:text-amber-400">
+      {{ stats ? 'Some Shoko sections are unavailable.' : 'Shoko stats unavailable. Using the local library.' }}
+      <button class="ml-1 underline" @click="readShoko()">Retry</button>
+    </p>
+    <div v-if="counts.length" class="grid grid-cols-2 gap-4 rounded-xl border bg-card p-4 sm:flex sm:flex-wrap sm:justify-between sm:px-6">
+      <div v-for="[label, value] in counts" :key="label">
+        <p class="text-xs text-muted-foreground">{{ label }}</p>
+        <p class="mt-1 text-xl font-semibold tabular-nums">{{ value }}</p>
+      </div>
+      <RouterLink v-if="missing != null" to="/library?filter=incomplete" class="group">
+        <p class="text-xs text-muted-foreground">Missing episodes</p>
+        <p class="mt-1 flex items-center gap-2 text-xl font-semibold group-hover:underline">{{ missing }} <ArrowRight class="size-4 text-primary" /></p>
+      </RouterLink>
     </div>
+    <p v-else-if="localError" role="alert">Couldn’t read library statistics. Check the media directories.</p>
+    <Skeleton v-else class="h-24" />
 
-    <!-- Loading -->
-    <div v-if="loading" class="space-y-6">
-      <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <Card v-for="i in 4" :key="i" glass>
-          <CardHeader class="flex flex-row items-center justify-between pb-2">
-            <Skeleton class="h-4 w-16" />
-            <Skeleton class="h-4 w-4 rounded" />
-          </CardHeader>
-          <CardContent>
-            <Skeleton class="h-8 w-20" />
-          </CardContent>
-        </Card>
-      </div>
-      <div class="grid gap-4 md:grid-cols-2">
-        <Card glass>
-          <CardHeader><Skeleton class="h-5 w-32" /></CardHeader>
-          <CardContent class="flex gap-3">
-            <Skeleton v-for="i in 4" :key="i" class="h-40 w-28 rounded-md" />
-          </CardContent>
-        </Card>
-        <Card glass>
-          <CardHeader><Skeleton class="h-5 w-32" /></CardHeader>
-          <CardContent class="flex gap-3">
-            <Skeleton v-for="i in 4" :key="i" class="h-40 w-28 rounded-md" />
-          </CardContent>
-        </Card>
-      </div>
-    </div>
-
-    <!-- Shoko-powered dashboard -->
-    <template v-else-if="shokoAvailable && dashboard">
-      <!-- Stats row -->
-      <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <Card glass>
-          <CardHeader class="flex flex-row items-center justify-between pb-2">
-            <CardTitle class="text-sm font-medium">Series</CardTitle>
-            <div class="gradient-icon"><Tv class="h-4 w-4" /></div>
-          </CardHeader>
-          <CardContent>
-            <div class="text-2xl font-bold tabular-nums">{{ stats?.SeriesCount ?? 0 }}</div>
-            <p v-if="stats?.FinishedSeries" class="text-xs text-muted-foreground mt-1">{{ stats.FinishedSeries }} finished</p>
-          </CardContent>
-        </Card>
-        <Card glass>
-          <CardHeader class="flex flex-row items-center justify-between pb-2">
-            <CardTitle class="text-sm font-medium">Episodes</CardTitle>
-            <div class="gradient-icon"><Hash class="h-4 w-4" /></div>
-          </CardHeader>
-          <CardContent>
-            <div class="text-2xl font-bold tabular-nums">{{ stats?.FileCount ?? 0 }}</div>
-            <p class="text-xs text-muted-foreground mt-1">{{ formatSize(stats?.FileSize ?? 0) }}</p>
-          </CardContent>
-        </Card>
-        <Card glass>
-          <CardHeader class="flex flex-row items-center justify-between pb-2">
-            <CardTitle class="text-sm font-medium">Watched</CardTitle>
-            <div class="gradient-icon"><Eye class="h-4 w-4" /></div>
-          </CardHeader>
-          <CardContent>
-            <div class="text-2xl font-bold tabular-nums">{{ stats?.WatchedEpisodes ?? 0 }}</div>
-            <p v-if="stats?.WatchedHours" class="text-xs text-muted-foreground mt-1">{{ Math.round(stats.WatchedHours) }} hours</p>
-          </CardContent>
-        </Card>
-        <Card glass>
-          <CardHeader class="flex flex-row items-center justify-between pb-2">
-            <CardTitle class="text-sm font-medium">Missing</CardTitle>
-            <div class="gradient-icon"><AlertCircle class="h-4 w-4" /></div>
-          </CardHeader>
-          <CardContent>
-            <div class="text-2xl font-bold tabular-nums">{{ stats?.MissingEpisodesCollecting ?? 0 }}</div>
-            <p class="text-xs text-muted-foreground mt-1">episodes to collect</p>
-          </CardContent>
-        </Card>
-      </div>
-
-      <!-- Continue Watching -->
-      <Card v-if="continueWatching.length" glass>
-        <CardHeader class="pb-3">
-          <CardTitle class="flex items-center gap-2 text-base">
-            <Play class="h-4 w-4" />
-            Continue Watching
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div class="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
-            <button
-              v-for="ep in continueWatching"
-              :key="ep.IDs.ID"
-              class="flex-shrink-0 w-32 group cursor-pointer text-left"
-              @click="ep.IDs.ShokoSeries && router.push(`/library/series/${ep.IDs.ShokoSeries}`)"
-            >
-              <div class="relative aspect-[2/3] rounded-md overflow-hidden bg-muted mb-2">
-                <img
-                  v-if="dashboardPosterUrl(ep.SeriesPoster)"
-                  :src="dashboardPosterUrl(ep.SeriesPoster)!"
-                  :alt="ep.SeriesTitle"
-                  class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                  loading="lazy"
-                />
-                <div v-else class="w-full h-full flex items-center justify-center">
-                  <Tv class="h-8 w-8 text-muted-foreground/40" />
-                </div>
-                <div class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/80 to-transparent p-2">
-                  <Badge variant="secondary" class="text-xs">
-                    EP {{ ep.Number }}
-                  </Badge>
-                </div>
-              </div>
-              <p class="text-xs font-medium leading-tight line-clamp-2">{{ ep.SeriesTitle }}</p>
-            </button>
+    <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div class="min-w-0 space-y-5">
+        <section class="rounded-xl border bg-card">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+            <h2 class="flex items-center gap-2 font-semibold"><Link class="size-4 text-primary" /> Ready to link
+              <span v-if="downloads" class="text-muted-foreground">{{ ready.length }}</span>
+            </h2>
+            <RouterLink to="/downloads?tab=local&filter=unlinked" class="text-sm text-primary hover:underline">View downloads</RouterLink>
           </div>
-        </CardContent>
-      </Card>
-
-      <!-- Recently Added + Calendar side by side -->
-      <div class="grid gap-4 lg:grid-cols-2">
-        <!-- Recently Added -->
-        <Card v-if="recentlyAdded.length" glass>
-          <CardHeader class="pb-3">
-            <CardTitle class="flex items-center gap-2 text-base">
-              <Clock class="h-4 w-4" />
-              Recently Added
-            </CardTitle>
-          </CardHeader>
-          <CardContent class="space-y-1">
-            <button
-              v-for="ep in recentlyAdded"
-              :key="ep.IDs.ID"
-              class="flex items-center gap-3 w-full rounded-md p-2 hover:bg-muted/50 transition-colors cursor-pointer text-left"
-              @click="ep.IDs.ShokoSeries && router.push(`/library/series/${ep.IDs.ShokoSeries}`)"
-            >
-              <div class="flex-shrink-0 w-10 h-14 rounded overflow-hidden bg-muted">
-                <img
-                  v-if="dashboardPosterUrl(ep.SeriesPoster)"
-                  :src="dashboardPosterUrl(ep.SeriesPoster)!"
-                  :alt="ep.SeriesTitle"
-                  class="w-full h-full object-cover"
-                  loading="lazy"
-                />
-              </div>
+          <p v-if="downloadError" role="alert" class="p-5 text-sm">Couldn’t read downloads. <button class="underline" @click="readDownloads()">Retry</button></p>
+          <Skeleton v-else-if="!downloads" class="m-4 h-16" />
+          <div v-else-if="!ready.length" class="flex items-center gap-3 p-5 text-sm text-muted-foreground">
+            <CheckCircle class="size-5 shrink-0 text-emerald-500" /> No videos waiting to be linked.
+          </div>
+          <div v-else class="divide-y">
+            <div v-for="group in groups.slice(0, 6)" :key="group.items[0]!.path" class="flex items-center gap-3 px-4 py-3">
+              <component :is="group.items.length > 1 ? Layers : FolderOpen" class="size-5 shrink-0 text-muted-foreground" />
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium truncate">{{ ep.SeriesTitle }}</p>
-                <p class="text-xs text-muted-foreground truncate">
-                  Episode {{ ep.Number }}<span v-if="ep.Title"> - {{ ep.Title }}</span>
+                <p class="truncate text-sm font-medium" :title="group.name">{{ group.name }}</p>
+                <p class="truncate text-xs text-muted-foreground" :title="group.items[0]!.name">
+                  {{ group.items.length > 1 ? group.items.length + ' episodes' : group.items[0]!.name }}
                 </p>
               </div>
-              <Badge variant="outline" class="text-xs flex-shrink-0">EP {{ ep.Number }}</Badge>
-            </button>
-          </CardContent>
-        </Card>
-
-        <!-- Airing Calendar -->
-        <Card v-if="calendar.length" glass>
-          <CardHeader class="pb-3">
-            <CardTitle class="flex items-center gap-2 text-base">
-              <Calendar class="h-4 w-4" />
-              Airing This Week
-            </CardTitle>
-          </CardHeader>
-          <CardContent class="space-y-4">
-            <div v-for="(eps, day) in calendarByDay" :key="day">
-              <p class="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-1.5">{{ formatCalendarDay(day) }}</p>
-              <div class="space-y-1">
-                <div
-                  v-for="ep in eps"
-                  :key="ep.IDs.ID"
-                  class="flex items-center gap-2 text-sm py-1"
-                >
-                  <div class="flex-shrink-0 w-7 h-10 rounded overflow-hidden bg-muted">
-                    <img
-                      v-if="dashboardPosterUrl(ep.SeriesPoster)"
-                      :src="dashboardPosterUrl(ep.SeriesPoster)!"
-                      class="w-full h-full object-cover"
-                      loading="lazy"
-                    />
-                  </div>
-                  <div class="min-w-0 flex-1">
-                    <p class="text-sm truncate">{{ ep.SeriesTitle }}</p>
-                  </div>
-                  <Badge variant="outline" class="text-xs flex-shrink-0">EP {{ ep.Number }}</Badge>
-                </div>
-              </div>
+              <Button size="sm" variant="secondary" @click="start(group.items)">Link{{ group.items.length > 1 ? ' ' + group.items.length : '' }}</Button>
             </div>
-          </CardContent>
-        </Card>
+          </div>
+        </section>
+
+        <section v-if="transfers.status !== 'unconfigured'" class="space-y-4 rounded-xl border bg-card p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="flex items-center gap-2 font-semibold"><Download class="size-4 text-primary" /> Downloading</h2>
+            <RouterLink to="/downloads?tab=torrents" class="text-sm text-primary hover:underline">All torrents</RouterLink>
+          </div>
+          <p v-if="transfers.status === 'offline'" role="alert" class="text-sm">qBittorrent is unavailable. <button class="underline" @click="transfers.refresh">Retry</button></p>
+          <Skeleton v-else-if="transfers.status === 'checking'" class="h-10" />
+          <p v-else-if="!transfers.active.length" class="text-sm text-muted-foreground">No active downloads.</p>
+          <div v-for="t in transfers.active.slice(0, 4)" :key="t.hash" class="space-y-2 text-sm">
+            <div class="flex gap-2"><span class="flex-1 truncate" :title="t.name">{{ t.name }}</span>{{ (t.progress * 100).toFixed(1) }}%</div>
+            <Progress :model-value="t.progress * 100" :aria-label="t.name" class="h-1.5" />
+            <p class="flex justify-between text-xs text-muted-foreground">{{ formatSpeed(t.dlSpeed) }} <span v-if="formatEta(t.eta)">ETA {{ formatEta(t.eta) }}</span></p>
+          </div>
+        </section>
       </div>
 
-      <!-- Quick actions -->
-      <Card glass>
-        <CardContent class="flex gap-3 pt-6">
-          <Button @click="router.push('/link')" class="gap-2">
-            <Link class="h-4 w-4" />
-            Link New Content
-          </Button>
-          <Button variant="outline" @click="router.push('/library')" class="gap-2">
-            <Tv class="h-4 w-4" />
-            Browse Library
-          </Button>
-        </CardContent>
-      </Card>
-    </template>
-
-    <!-- Fallback: basic dashboard when Shoko is not configured -->
-    <template v-else>
-      <p v-if="dashboard" role="status">Shoko stats unavailable. Showing your local library.</p>
-      <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <Card
-          v-for="(stat, index) in [
-            { label: 'Shows', value: library.stats?.shows ?? 0, icon: Tv },
-            { label: 'Seasons', value: library.stats?.seasons ?? 0, icon: Layers },
-            { label: 'Episodes', value: library.stats?.episodes ?? 0, icon: Hash },
-            { label: 'Movies', value: library.stats?.movies ?? 0, icon: Film },
-          ]"
-          :key="stat.label"
-          glass
-          class="stagger-fade-in"
-          :style="{ animationDelay: `${index * 80}ms` }"
-        >
-          <CardHeader class="flex flex-row items-center justify-between pb-2">
-            <CardTitle class="text-sm font-medium">{{ stat.label }}</CardTitle>
-            <div class="gradient-icon">
-              <component :is="stat.icon" class="h-4 w-4" />
+      <div class="min-w-0 space-y-5">
+        <section class="rounded-xl border bg-card p-4">
+          <div class="mb-3 flex items-center justify-between gap-2">
+            <h2 class="flex items-center gap-2 font-semibold"><Clock class="size-4 text-primary" /> Recently linked</h2>
+            <RouterLink to="/history" class="text-sm text-primary hover:underline">History</RouterLink>
+          </div>
+          <p v-if="historyError" role="alert" class="text-sm">Couldn’t load history.</p>
+          <Skeleton v-else-if="!history" class="h-16" />
+          <p v-else-if="!history.length" class="text-sm text-muted-foreground">Your first link will appear here.</p>
+          <div v-for="entry in history" :key="entry.id" class="flex items-center gap-2 py-2 text-sm">
+            <div class="min-w-0 flex-1">
+              <p class="truncate font-medium" :title="entry.destPath">{{ entry.showName }}<span v-if="entry.season != null"> · S{{ entry.season }}</span></p>
+              <p class="truncate text-xs text-muted-foreground" :title="entry.source">{{ entry.source }}</p>
             </div>
-          </CardHeader>
-          <CardContent>
-            <div class="text-2xl font-bold tabular-nums">{{ stat.value }}</div>
-          </CardContent>
-        </Card>
+            <time :datetime="entry.timestamp" :title="new Date(entry.timestamp).toLocaleString()" class="text-xs text-muted-foreground">{{ dateLabel(entry.timestamp) }}</time>
+          </div>
+        </section>
+        <section v-if="dashboard?.calendar?.length" class="rounded-xl border bg-card p-4">
+          <h2 class="mb-3 flex items-center gap-2 font-semibold"><CalendarDays class="size-4 text-primary" /> Airing this week</h2>
+          <div v-for="ep in dashboard.calendar.slice(0, 8)" :key="ep.IDs.ID" class="flex items-center gap-2 py-2 text-sm">
+            <time class="w-14 shrink-0 text-xs text-muted-foreground">{{ dateLabel(ep.AirDate) }}</time>
+            <RouterLink v-if="ep.IDs.ShokoSeries" :to="'/library/series/' + ep.IDs.ShokoSeries" class="flex-1 truncate hover:underline">{{ ep.SeriesTitle }}</RouterLink>
+            <span v-else class="flex-1 truncate">{{ ep.SeriesTitle }}</span>
+            <span class="shrink-0 text-xs text-muted-foreground">Ep {{ ep.Number }}</span>
+          </div>
+        </section>
       </div>
+    </div>
 
-      <Card glass class="stagger-fade-in" style="animation-delay: 320ms">
-        <CardHeader class="flex flex-row items-center justify-between pb-2">
-          <CardTitle class="text-sm font-medium">Total Library Size</CardTitle>
-          <div class="gradient-icon"><HardDrive class="h-4 w-4" /></div>
-        </CardHeader>
-        <CardContent>
-          <div class="text-2xl font-bold">{{ formatSize(library.stats?.size ?? 0) }}</div>
-        </CardContent>
-      </Card>
-
-      <Card glass>
-        <CardHeader>
-          <CardTitle>Quick Actions</CardTitle>
-        </CardHeader>
-        <CardContent class="flex gap-3">
-          <Button @click="router.push('/link')" class="gap-2">
-            <Link class="h-4 w-4" />
-            Link New Content
-          </Button>
-          <Button variant="outline" @click="router.push('/library')" class="gap-2">
-            <Tv class="h-4 w-4" />
-            Browse Library
-          </Button>
-        </CardContent>
-      </Card>
+    <template v-for="shelf in [{ name: 'Continue watching', episodes: dashboard?.continueWatching }, { name: 'Recently added', episodes: dashboard?.recentlyAdded }]" :key="shelf.name">
+      <section v-if="shelf.episodes?.length">
+        <h2 class="mb-3 font-semibold">{{ shelf.name }}</h2>
+        <div class="flex gap-4 overflow-x-auto pb-2">
+          <button v-for="ep in shelf.episodes" :key="ep.IDs.ID" class="w-32 shrink-0 text-left hover:text-primary" :disabled="!ep.IDs.ShokoSeries"
+            @click="router.push('/library/series/' + ep.IDs.ShokoSeries)">
+            <span class="mb-2 flex aspect-[2/3] items-center justify-center overflow-hidden rounded-lg bg-muted">
+              <img v-if="ep.SeriesPoster?.UID" :src="dashboardPosterUrl(ep.SeriesPoster)!" alt="" class="size-full object-cover" loading="lazy" />
+              <Tv v-else class="text-muted-foreground" />
+            </span>
+            <span class="block truncate text-sm font-medium">{{ ep.SeriesTitle }}</span>
+            <span class="block truncate text-xs text-muted-foreground">Ep {{ ep.Number }} · {{ ep.Title }}</span>
+          </button>
+        </div>
+      </section>
     </template>
+    <RouterLink to="/library" class="inline-flex items-center gap-2 text-sm text-primary hover:underline">Browse library <ArrowRight class="size-4" /></RouterLink>
   </div>
 </template>

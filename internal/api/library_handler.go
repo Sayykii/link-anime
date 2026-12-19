@@ -30,8 +30,16 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 	mediaDir := s.getMediaDir()
 	moviesDir := s.getMoviesDir()
 
-	shows, _ := scanner.ScanLibrary(mediaDir)
-	movies, _ := scanner.ScanMovies(moviesDir)
+	shows, err := scanner.ScanLibrary(mediaDir)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	movies, err := scanner.ScanMovies(moviesDir)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	size := scanner.LibrarySize(mediaDir, moviesDir)
 
 	totalSeasons := 0
