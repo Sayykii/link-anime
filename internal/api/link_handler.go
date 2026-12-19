@@ -40,26 +40,54 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Send notification
-	if notifier := s.Notifier.Load(); notifier != nil && result.Linked > 0 && !req.DryRun {
-		title := "Linked: " + req.Name
-		msg := ""
-		if req.Type == "series" {
-			msg = fmt.Sprintf("Linked to Season %d", req.Season)
-		} else {
+	if !req.DryRun {
+		s.notifyLinked([]models.LinkRequest{req}, []models.LinkResult{*result})
+	}
+	jsonOK(w, result)
+}
+
+// Send one notification and schedule one import for the entire batch.
+func (s *Server) notifyLinked(items []models.LinkRequest, results []models.LinkResult) {
+	var sources, linked, last int
+	var size int64
+	for i, result := range results {
+		if result.Linked > 0 {
+			sources++
+			last = i
+			linked += result.Linked
+			size += result.Size
+		}
+	}
+	if linked == 0 {
+		return
+	}
+	s.ScheduleShokoImport()
+
+	if notifier := s.Notifier.Load(); notifier != nil {
+		title := fmt.Sprintf("Linked %d files", linked)
+		msg := fmt.Sprintf("From %d downloads", sources)
+		if sources == 1 {
+			req := items[last]
+			title = "Linked: " + req.Name
 			msg = "Linked movie"
+			if req.Type == "series" {
+				seasons := map[int]bool{}
+				for _, file := range results[last].Details {
+					if file.Status == "linked" {
+						seasons[file.Season] = true
+						msg = fmt.Sprintf("Linked to Season %d", file.Season)
+					}
+				}
+				if len(seasons) > 1 {
+					msg = fmt.Sprintf("Linked across %d seasons", len(seasons))
+				}
+			}
 		}
 		notifier.Send(title, msg, []notify.Field{
-			{Name: "Files", Value: fmt.Sprintf("%d", result.Linked)},
-			{Name: "Size", Value: notify.FormatSize(result.Size)},
+			{Name: "Files", Value: fmt.Sprint(linked)},
+			{Name: "Size", Value: notify.FormatSize(size)},
 		}, "green")
 	}
-
-	if result.Linked > 0 && !req.DryRun {
-		s.ScheduleShokoImport()
-	}
-
-	jsonOK(w, result)
 }
 
 // ScheduleShokoImport combines closely spaced links. Shoko refuses a second
@@ -111,8 +139,8 @@ func (s *Server) handleLinkPreview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUnlinkPreview(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
-	if path == "" {
-		jsonError(w, "path query parameter is required", http.StatusBadRequest)
+	if !s.linkRoots().LibraryPath(path) {
+		jsonError(w, "choose a library folder", http.StatusBadRequest)
 		return
 	}
 
@@ -135,8 +163,8 @@ func (s *Server) handleUnlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Path == "" {
-		jsonError(w, "path is required", http.StatusBadRequest)
+	if !s.linkRoots().LibraryPath(req.Path) {
+		jsonError(w, "choose a library folder", http.StatusBadRequest)
 		return
 	}
 
@@ -146,27 +174,9 @@ func (s *Server) handleUnlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Send notification
-	if notifier := s.Notifier.Load(); notifier != nil && result.Linked > 0 {
-		name := filepath.Base(req.Path)
-		title := "Unlinked: " + name
-		notifier.Send(title, "Removed hardlinks from library", []notify.Field{
-			{Name: "Files", Value: fmt.Sprintf("%d", result.Linked)},
-		}, "red")
+	if result.Linked > 0 {
+		s.notifyRemoval("Unlinked: "+filepath.Base(req.Path), result.Linked)
 	}
-
-	// Trigger Shoko to rescan import folders (detect removed files)
-	if client := s.Shoko.Load(); client != nil && client.IsConfigured() && result.Linked > 0 {
-		go func() {
-			log.Printf("[shoko] Triggering rescan after unlink: %s", filepath.Base(req.Path))
-			if err := client.ScanAllManagedFolders(); err != nil {
-				log.Printf("[shoko] Scan all import folders failed: %v", err)
-			} else {
-				log.Printf("[shoko] Scan all import folders triggered successfully")
-			}
-		}()
-	}
-
 	jsonOK(w, result)
 }
 
@@ -190,54 +200,46 @@ func (s *Server) handleLinkDirs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) linkRoots() linker.Roots {
+	return linker.Roots{Downloads: s.getDownloadDir(), Shows: s.getMediaDir(), Movies: s.getMoviesDir()}
+}
+
 func (s *Server) handleUndoPreview(w http.ResponseWriter, r *http.Request) {
-	preview, entry, err := linker.UndoPreview()
+	entry, preview, _, err := s.linkRoots().Latest()
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		jsonError(w, err.Error(), 400)
 		return
 	}
-
-	jsonOK(w, map[string]interface{}{
-		"preview": preview,
-		"entry":   entry,
-	})
+	jsonOK(w, map[string]any{"entry": entry, "preview": preview})
 }
 
 func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Force bool `json:"force"`
-	}
-	// Body is optional — if empty or invalid, force defaults to false
-	json.NewDecoder(r.Body).Decode(&req)
-
-	result, entry, err := linker.Undo(req.Force)
+	roots := s.linkRoots()
+	entry, _, ids, err := roots.Latest()
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		jsonError(w, err.Error(), 400)
 		return
 	}
-
-	// Send notification
-	if notifier := s.Notifier.Load(); notifier != nil && result.Linked > 0 {
-		title := "Undone: " + entry.ShowName
-		notifier.Send(title, "Reverted linked files from library", []notify.Field{
-			{Name: "Files", Value: fmt.Sprintf("%d", result.Linked)},
-		}, "red")
+	result, err := roots.Undo(entry.BatchID, ids)
+	if err != nil {
+		jsonError(w, err.Error(), 400)
+		return
 	}
+	if result.Linked > 0 {
+		s.notifyRemoval("Undone: "+entry.ShowName, result.Linked)
+	}
+	jsonOK(w, map[string]any{"entry": entry, "result": result})
+}
 
-	// Trigger Shoko to rescan import folders (detect removed files)
-	if client := s.Shoko.Load(); client != nil && client.IsConfigured() && result.Linked > 0 {
+func (s *Server) notifyRemoval(title string, removed int) {
+	if notifier := s.Notifier.Load(); notifier != nil {
+		notifier.Send(title, "Removed hardlinks from library", []notify.Field{{Name: "Files", Value: fmt.Sprint(removed)}}, "red")
+	}
+	if client := s.Shoko.Load(); client != nil && client.IsConfigured() {
 		go func() {
-			log.Printf("[shoko] Triggering rescan after undo: %s", entry.ShowName)
 			if err := client.ScanAllManagedFolders(); err != nil {
-				log.Printf("[shoko] Scan all import folders failed: %v", err)
-			} else {
-				log.Printf("[shoko] Scan all import folders triggered successfully")
+				log.Printf("[shoko] Rescan after removal failed: %v", err)
 			}
 		}()
 	}
-
-	jsonOK(w, map[string]interface{}{
-		"result": result,
-		"entry":  entry,
-	})
 }

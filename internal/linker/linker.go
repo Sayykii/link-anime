@@ -5,277 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 
 	"link-anime/internal/database"
 	"link-anime/internal/models"
 	"link-anime/internal/scanner"
-	"link-anime/internal/ws"
 )
-
-// Link creates hardlinks from source to destination.
-func Link(req models.LinkRequest, downloadDir, mediaDir, moviesDir string, hub *ws.Hub) (*models.LinkResult, error) {
-	// Resolve source path
-	sourcePath, err := resolveSource(req.Source, downloadDir)
-	if err != nil {
-		return nil, err
-	}
-
-	// Determine destination
-	var destDir string
-	if req.Type == "movie" {
-		destDir = filepath.Join(moviesDir, req.Name)
-	} else {
-		destDir = scanner.SeasonDestination(filepath.Join(mediaDir, req.Name), req.Season)
-	}
-
-	// Check for season subdirectories in source (series only)
-	if req.Type == "series" {
-		info, err := os.Stat(sourcePath)
-		if err != nil {
-			return nil, fmt.Errorf("stat source: %w", err)
-		}
-		if info.IsDir() {
-			seasonDirs := scanner.FindSeasonDirs(sourcePath)
-			if len(seasonDirs) > 0 {
-				return linkMultiSeason(sourcePath, mediaDir, req.Name, seasonDirs, req.DryRun, hub)
-			}
-		}
-	}
-
-	// Single source -> single destination
-	return linkSingle(sourcePath, destDir, req, hub)
-}
-
-func linkSingle(sourcePath, destDir string, req models.LinkRequest, hub *ws.Hub) (*models.LinkResult, error) {
-	result := &models.LinkResult{DestDir: destDir}
-	linkedFiles := []string{}
-
-	info, err := os.Stat(sourcePath)
-	if err != nil {
-		return nil, fmt.Errorf("stat source: %w", err)
-	}
-
-	if info.IsDir() {
-		// Collect video files
-		var videoFiles []string
-		entries, err := os.ReadDir(sourcePath)
-		if err != nil {
-			return nil, fmt.Errorf("read source dir: %w", err)
-		}
-		for _, e := range entries {
-			if !e.IsDir() && scanner.IsVideo(e.Name()) {
-				videoFiles = append(videoFiles, filepath.Join(sourcePath, e.Name()))
-			}
-		}
-		sort.Strings(videoFiles)
-
-		if !req.DryRun {
-			if err := os.MkdirAll(destDir, 0755); err != nil {
-				return nil, fmt.Errorf("create dest dir: %w", err)
-			}
-		}
-
-		total := len(videoFiles)
-		for i, srcFile := range videoFiles {
-			filename := filepath.Base(srcFile)
-			destFile := filepath.Join(destDir, filename)
-
-			status := linkFile(srcFile, destFile, req.DryRun, result)
-			if status == "linked" {
-				linkedFiles = append(linkedFiles, destFile)
-			}
-
-			if hub != nil {
-				hub.Broadcast(models.WSMessage{
-					Type: "link:progress",
-					Data: models.LinkProgress{
-						File:    filename,
-						Status:  status,
-						Current: i + 1,
-						Total:   total,
-					},
-				})
-			}
-		}
-	} else if scanner.IsVideo(info.Name()) {
-		// Single file
-		if !req.DryRun {
-			if err := os.MkdirAll(destDir, 0755); err != nil {
-				return nil, fmt.Errorf("create dest dir: %w", err)
-			}
-		}
-
-		filename := filepath.Base(sourcePath)
-		destFile := filepath.Join(destDir, filename)
-		status := linkFile(sourcePath, destFile, req.DryRun, result)
-		if status == "linked" {
-			linkedFiles = append(linkedFiles, destFile)
-		}
-
-		if hub != nil {
-			hub.Broadcast(models.WSMessage{
-				Type: "link:progress",
-				Data: models.LinkProgress{
-					File:    filename,
-					Status:  status,
-					Current: 1,
-					Total:   1,
-				},
-			})
-		}
-	}
-
-	result.Files = linkedFiles
-
-	// Write history
-	if !req.DryRun && result.Linked > 0 {
-		if err := writeHistory(req, result, sourcePath); err != nil {
-			// Non-fatal
-			fmt.Fprintf(os.Stderr, "warning: failed to write history: %v\n", err)
-		}
-	}
-
-	if hub != nil {
-		hub.Broadcast(models.WSMessage{
-			Type: "link:complete",
-			Data: result,
-		})
-	}
-
-	return result, nil
-}
-
-func linkMultiSeason(sourcePath, mediaDir, showName string, seasonDirs map[int]string, dryRun bool, hub *ws.Hub) (*models.LinkResult, error) {
-	combined := &models.LinkResult{
-		DestDir: filepath.Join(mediaDir, showName),
-		Files:   []string{},
-	}
-
-	// Sort season numbers
-	var seasons []int
-	for s := range seasonDirs {
-		seasons = append(seasons, s)
-	}
-	sort.Ints(seasons)
-
-	for _, snum := range seasons {
-		sdir := seasonDirs[snum]
-		destDir := scanner.SeasonDestination(filepath.Join(mediaDir, showName), snum)
-
-		req := models.LinkRequest{
-			Source: filepath.Base(sourcePath),
-			Type:   "series",
-			Name:   showName,
-			Season: snum,
-			DryRun: dryRun,
-		}
-
-		r, err := linkSingle(sdir, destDir, req, hub)
-		if err != nil {
-			return nil, fmt.Errorf("season %d: %w", snum, err)
-		}
-
-		combined.Linked += r.Linked
-		combined.Skipped += r.Skipped
-		combined.Failed += r.Failed
-		combined.Size += r.Size
-		combined.Files = append(combined.Files, r.Files...)
-	}
-
-	return combined, nil
-}
-
-func linkFile(src, dest string, dryRun bool, result *models.LinkResult) string {
-	fileInfo, err := os.Stat(src)
-	if err != nil {
-		result.Failed++
-		return "failed"
-	}
-	fileSize := fileInfo.Size()
-
-	if _, err := os.Stat(dest); err == nil {
-		// Dest exists — check if same inode
-		srcStat, err1 := os.Stat(src)
-		destStat, err2 := os.Stat(dest)
-		if err1 == nil && err2 == nil {
-			srcSys, ok1 := srcStat.Sys().(*syscall.Stat_t)
-			destSys, ok2 := destStat.Sys().(*syscall.Stat_t)
-			if ok1 && ok2 && srcSys.Ino == destSys.Ino {
-				result.Skipped++
-				return "skipped"
-			}
-		}
-		result.Skipped++
-		return "skipped"
-	}
-
-	if dryRun {
-		result.Linked++
-		result.Size += fileSize
-		return "linked"
-	}
-
-	if err := os.Link(src, dest); err != nil {
-		result.Failed++
-		return "failed"
-	}
-
-	result.Linked++
-	result.Size += fileSize
-	return "linked"
-}
-
-func writeHistory(req models.LinkRequest, result *models.LinkResult, sourcePath string) error {
-	var season *int
-	if req.Type == "series" {
-		season = &req.Season
-	}
-
-	var seasonVal sql.NullInt64
-	if season != nil {
-		seasonVal = sql.NullInt64{Int64: int64(*season), Valid: true}
-	}
-
-	res, err := database.DB.Exec(
-		`INSERT INTO history (media_type, show_name, season, file_count, total_size, dest_path, source)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		req.Type, req.Name, seasonVal, result.Linked, result.Size, result.DestDir, req.Source,
-	)
-	if err != nil {
-		return err
-	}
-
-	historyID, err := res.LastInsertId()
-	if err != nil {
-		return err
-	}
-
-	// Determine if source is a file or directory for correct source_path construction
-	sourceInfo, _ := os.Stat(sourcePath)
-	sourceIsDir := sourceInfo != nil && sourceInfo.IsDir()
-
-	for _, f := range result.Files {
-		var srcFile string
-		if sourceIsDir {
-			srcFile = filepath.Join(sourcePath, filepath.Base(f))
-		} else {
-			// Single file source — sourcePath is already the full file path
-			srcFile = sourcePath
-		}
-		_, err := database.DB.Exec(
-			`INSERT INTO linked_files (history_id, file_path, source_path) VALUES (?, ?, ?)`,
-			historyID, f, srcFile,
-		)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
 
 // getFileSafety checks the hardlink count of a file and returns safety info.
 func getFileSafety(path string) models.FileSafetyInfo {
@@ -324,6 +60,8 @@ func UnlinkPreview(targetDir string) (*models.UnlinkPreview, error) {
 // Unlink removes hardlinks from the library side.
 // If force is false, files with nlink=1 (only copy) are skipped.
 func Unlink(targetDir string, force bool) (*models.LinkResult, error) {
+	operations.Lock()
+	defer operations.Unlock()
 	result := &models.LinkResult{DestDir: targetDir}
 
 	err := filepath.Walk(targetDir, func(path string, info os.FileInfo, err error) error {
@@ -347,6 +85,11 @@ func Unlink(targetDir string, force bool) (*models.LinkResult, error) {
 			result.Failed++
 		} else {
 			result.Linked++ // reusing Linked as "removed" count
+			if database.DB != nil {
+				if _, err := database.DB.Exec("UPDATE linked_files SET undone=1 WHERE file_path=? AND undone=0", path); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
@@ -360,153 +103,34 @@ func Unlink(targetDir string, force bool) (*models.LinkResult, error) {
 	return result, nil
 }
 
-// UndoPreview checks what would happen if we undid the last link operation.
-// Returns safety info for each file without removing anything.
-func UndoPreview() (*models.UnlinkPreview, *models.HistoryEntry, error) {
-	entry, err := getLastHistoryEntry()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	rows, err := database.DB.Query(
-		`SELECT file_path FROM linked_files WHERE history_id = ?`, entry.ID,
-	)
-	if err != nil {
-		return nil, nil, fmt.Errorf("query linked files: %w", err)
-	}
-	defer rows.Close()
-
-	preview := &models.UnlinkPreview{}
-
-	for rows.Next() {
-		var filePath string
-		if err := rows.Scan(&filePath); err != nil {
-			continue
-		}
-
-		if _, err := os.Stat(filePath); os.IsNotExist(err) {
-			// File already gone — not counted
-			continue
-		}
-
-		safety := getFileSafety(filePath)
-		if safety.Safe {
-			preview.SafeFiles = append(preview.SafeFiles, safety)
-		} else {
-			preview.UnsafeFiles = append(preview.UnsafeFiles, safety)
-		}
-		preview.TotalFiles++
-	}
-
-	return preview, entry, nil
-}
-
-// Undo reverses the last link operation.
-// If force is false, files with nlink=1 (only copy) are skipped.
-func Undo(force bool) (*models.LinkResult, *models.HistoryEntry, error) {
-	entry, err := getLastHistoryEntry()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Get linked files for this entry
-	rows, err := database.DB.Query(
-		`SELECT file_path FROM linked_files WHERE history_id = ?`, entry.ID,
-	)
-	if err != nil {
-		return nil, nil, fmt.Errorf("query linked files: %w", err)
-	}
-	defer rows.Close()
-
-	result := &models.LinkResult{DestDir: entry.DestPath}
-	var dirsToClean []string
-
-	for rows.Next() {
-		var filePath string
-		if err := rows.Scan(&filePath); err != nil {
-			continue
-		}
-
-		if _, err := os.Stat(filePath); os.IsNotExist(err) {
-			result.Skipped++
-			continue
-		}
-
-		// Check hardlink safety
-		if !force {
-			safety := getFileSafety(filePath)
-			if !safety.Safe {
-				result.Skipped++
-				continue
-			}
-		}
-
-		if err := os.Remove(filePath); err != nil {
-			result.Failed++
-		} else {
-			result.Linked++ // removed count
-			dir := filepath.Dir(filePath)
-			dirsToClean = append(dirsToClean, dir)
-		}
-	}
-
-	// Clean up empty directories
-	seen := make(map[string]bool)
-	for _, dir := range dirsToClean {
-		if !seen[dir] {
-			seen[dir] = true
-			cleanEmptyDirs(dir)
-		}
-	}
-
-	// Remove history entry
-	database.DB.Exec("DELETE FROM linked_files WHERE history_id = ?", entry.ID)
-	database.DB.Exec("DELETE FROM history WHERE id = ?", entry.ID)
-
-	return result, entry, nil
-}
-
-// getLastHistoryEntry retrieves the most recent history entry from the database.
-func getLastHistoryEntry() (*models.HistoryEntry, error) {
-	var entry models.HistoryEntry
-	var seasonVal sql.NullInt64
-	err := database.DB.QueryRow(
-		`SELECT id, timestamp, media_type, show_name, season, file_count, total_size, dest_path, source
-		 FROM history ORDER BY id DESC LIMIT 1`,
-	).Scan(&entry.ID, &entry.Timestamp, &entry.MediaType, &entry.ShowName, &seasonVal,
-		&entry.FileCount, &entry.TotalSize, &entry.DestPath, &entry.Source)
-	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("no history entries to undo")
-	}
-	if err != nil {
-		return nil, fmt.Errorf("query history: %w", err)
-	}
-	if seasonVal.Valid {
-		s := int(seasonVal.Int64)
-		entry.Season = &s
-	}
-	return &entry, nil
-}
-
 // GetHistory returns recent history entries.
 func GetHistory(limit int) ([]models.HistoryEntry, error) {
-	rows, err := database.DB.Query(
-		`SELECT id, timestamp, media_type, show_name, season, file_count, total_size, dest_path, source
-		 FROM history ORDER BY id DESC LIMIT ?`, limit,
-	)
+	return history(` WHERE reverted < file_count ORDER BY id DESC LIMIT ?`, limit)
+}
+
+// HistoryBatches limits complete groups, never rows within a group.
+func HistoryBatches(limit int) ([]models.HistoryEntry, error) {
+	return history(` WHERE batch_id IN (SELECT batch_id FROM history GROUP BY batch_id ORDER BY MAX(id) DESC LIMIT ?)
+		ORDER BY id DESC`, limit)
+}
+
+func history(clause string, limit int) ([]models.HistoryEntry, error) {
+	rows, err := database.DB.Query(`SELECT id, timestamp, media_type, show_name, season, file_count, total_size, dest_path, source, batch_id,
+		 (SELECT COUNT(*) FROM linked_files WHERE history_id=history.id AND undone=1) AS reverted
+		 FROM history`+clause, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var entries []models.HistoryEntry
+	entries := []models.HistoryEntry{}
 	for rows.Next() {
 		var e models.HistoryEntry
 		var seasonVal sql.NullInt64
 		err := rows.Scan(&e.ID, &e.Timestamp, &e.MediaType, &e.ShowName, &seasonVal,
-			&e.FileCount, &e.TotalSize, &e.DestPath, &e.Source)
+			&e.FileCount, &e.TotalSize, &e.DestPath, &e.Source, &e.BatchID, &e.Undone)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		if seasonVal.Valid {
 			s := int(seasonVal.Int64)
@@ -515,7 +139,7 @@ func GetHistory(limit int) ([]models.HistoryEntry, error) {
 		entries = append(entries, e)
 	}
 
-	return entries, nil
+	return entries, rows.Err()
 }
 
 // GetLinkedSourceDirs returns a map of download item names that have been linked,
@@ -532,7 +156,7 @@ func GetLinkedSourceDirs(downloadDir string) (map[string]LinkedSourceEntry, erro
 			h.id, h.media_type, h.show_name, h.season
 		FROM linked_files lf
 		JOIN history h ON h.id = lf.history_id
-		WHERE lf.source_path != ''
+		WHERE lf.source_path != '' AND lf.undone=0
 		ORDER BY h.id DESC
 	`)
 	if err != nil {
@@ -571,7 +195,7 @@ func GetLinkedSourceDirs(downloadDir string) (map[string]LinkedSourceEntry, erro
 	rows2, err := database.DB.Query(`
 		SELECT id, media_type, show_name, season, source
 		FROM history
-		WHERE source != ''
+		WHERE source != '' AND (NOT EXISTS (SELECT 1 FROM linked_files WHERE history_id=history.id) OR EXISTS (SELECT 1 FROM linked_files WHERE history_id=history.id AND undone=0 AND source_path=''))
 		ORDER BY id DESC
 	`)
 	if err != nil {

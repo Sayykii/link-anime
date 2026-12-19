@@ -1,0 +1,263 @@
+package linker
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"link-anime/internal/database"
+	"link-anime/internal/models"
+	"link-anime/internal/scanner"
+)
+
+type Roots struct {
+	Downloads, Shows, Movies string
+}
+
+type HistoryFile struct {
+	models.LinkedFile
+	BatchID    string `json:"batchId"`
+	Status     string `json:"status"`
+	identity   string
+	undone     bool
+	superseded bool
+}
+
+func (r Roots) LibraryPath(path string) bool {
+	return within(r.Shows, path) || within(r.Movies, path)
+}
+
+// File names alone never establish ownership. Validate both sides and the
+// recorded inode, and protect the most recent owner of a reused path.
+func (r Roots) status(f HistoryFile) string {
+	if f.undone {
+		return "undone"
+	}
+	if f.superseded {
+		return "replaced"
+	}
+	if !r.LibraryPath(f.FilePath) {
+		return "unverified"
+	}
+	dest, err := os.Lstat(f.FilePath)
+	if os.IsNotExist(err) {
+		return "missing-link"
+	}
+	if err != nil || !dest.Mode().IsRegular() {
+		return "unverified"
+	}
+	if f.identity != "" && f.identity != identity(dest) {
+		return "replaced"
+	}
+	if f.SourcePath == "" || f.SourcePath == f.FilePath || !within(r.Downloads, f.SourcePath) {
+		return "unverified"
+	}
+	src, err := os.Lstat(f.SourcePath)
+	if os.IsNotExist(err) {
+		return "missing-source"
+	}
+	if err != nil || !src.Mode().IsRegular() {
+		return "unverified"
+	}
+	if !os.SameFile(src, dest) {
+		return "mismatch"
+	}
+	if dest.Sys().(*syscall.Stat_t).Nlink < 2 {
+		return "unverified"
+	}
+	return "linked"
+}
+
+func historyFiles(batch string) ([]HistoryFile, error) {
+	rows, err := database.DB.Query(`SELECT f.id,f.history_id,f.file_path,f.source_path,f.identity,f.undone,h.batch_id,
+  EXISTS(SELECT 1 FROM linked_files later WHERE later.file_path=f.file_path AND later.id>f.id)
+  FROM linked_files f JOIN history h ON h.id=f.history_id
+  WHERE h.batch_id=? ORDER BY f.id`, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	files := []HistoryFile{}
+	for rows.Next() {
+		var f HistoryFile
+		if err := rows.Scan(&f.ID, &f.HistoryID, &f.FilePath, &f.SourcePath, &f.identity, &f.undone, &f.BatchID, &f.superseded); err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	return files, rows.Err()
+}
+
+func (r Roots) BatchFiles(batch string) ([]HistoryFile, error) {
+	files, err := historyFiles(batch)
+	if err != nil {
+		return nil, err
+	}
+	for i := range files {
+		files[i].Status = r.status(files[i])
+	}
+	return files, nil
+}
+
+// Undo removes only the reviewed IDs. There is deliberately no wildcard
+// when the selection is empty or the client sends a stale batch ID.
+func (r Roots) Undo(batch string, ids []int64) (*models.LinkResult, error) {
+	if batch == "" || len(ids) == 0 {
+		return nil, errors.New("select at least one linked file")
+	}
+	operations.Lock()
+	defer operations.Unlock()
+	files, err := historyFiles(batch)
+	if err != nil {
+		return nil, err
+	}
+	selected := make(map[int64]HistoryFile)
+	for _, file := range files {
+		selected[file.ID] = file
+	}
+	seen := map[int64]bool{}
+	for _, id := range ids {
+		if _, ok := selected[id]; !ok || seen[id] {
+			return nil, errors.New("invalid selection for this batch")
+		}
+		seen[id] = true
+	}
+	dirs := map[string]bool{}
+	result := &models.LinkResult{BatchID: batch, Files: []string{}}
+	for _, id := range ids {
+		file := selected[id]
+		// Recheck immediately before each removal, even after a successful preview.
+		if r.status(file) != "linked" {
+			result.Skipped++
+			continue
+		}
+		if err := os.Remove(file.FilePath); err != nil {
+			result.Failed++
+			continue
+		}
+		result.Linked++
+		result.Files = append(result.Files, file.FilePath)
+		if _, err := database.DB.Exec("UPDATE linked_files SET undone=1 WHERE id=?", id); err != nil {
+			return nil, err
+		}
+		dirs[filepath.Dir(file.FilePath)] = true
+	}
+	for dir := range dirs {
+		r.prune(dir)
+	}
+	return result, nil
+}
+
+// Latest supports clients using the original undo-last endpoint.
+func (r Roots) Latest() (*models.HistoryEntry, *models.UnlinkPreview, []int64, error) {
+	entries, err := GetHistory(1)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(entries) == 0 {
+		return nil, nil, nil, errors.New("no history entries to undo")
+	}
+	entry := entries[0]
+	files, err := r.BatchFiles(entry.BatchID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	preview := &models.UnlinkPreview{}
+	var ids []int64
+	for _, f := range files {
+		if f.Status == "undone" {
+			continue
+		}
+		ids = append(ids, f.ID)
+		preview.TotalFiles++
+		info := getFileSafety(f.FilePath)
+		info.Safe = f.Status == "linked"
+		if info.Safe {
+			preview.SafeFiles = append(preview.SafeFiles, info)
+		} else {
+			preview.UnsafeFiles = append(preview.UnsafeFiles, info)
+		}
+	}
+	return &entry, preview, ids, nil
+}
+
+type HealthIssue struct {
+	Kind    string `json:"kind"`
+	Path    string `json:"path"`
+	Related string `json:"related,omitempty"`
+	BatchID string `json:"batchId,omitempty"`
+}
+type Health struct {
+	Checked int           `json:"checked"`
+	Issues  []HealthIssue `json:"issues"`
+}
+
+// CheckHealth is read-only. Report untracked videos separately because these
+// may be intentional library imports rather than failed link operations.
+func (r Roots) CheckHealth() (Health, error) {
+	report := Health{Issues: []HealthIssue{}}
+	tracked := map[string]bool{}
+	rows, err := database.DB.Query(`SELECT f.file_path,f.source_path,f.identity,h.batch_id
+ FROM linked_files f JOIN history h ON h.id=f.history_id
+ WHERE f.undone=0 ORDER BY f.id DESC`)
+	if err != nil {
+		return report, err
+	}
+	var records []HistoryFile
+	for rows.Next() {
+		var f HistoryFile
+		if err := rows.Scan(&f.FilePath, &f.SourcePath, &f.identity, &f.BatchID); err != nil {
+			rows.Close()
+			return report, err
+		}
+		if !tracked[f.FilePath] {
+			records = append(records, f)
+			tracked[f.FilePath] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return report, err
+	}
+	// Release the single SQLite connection before walking a large library.
+	for _, f := range records {
+		report.Checked++
+		if status := r.status(f); status != "linked" {
+			report.Issues = append(report.Issues, HealthIssue{status, f.FilePath, f.SourcePath, f.BatchID})
+		}
+	}
+	seasons := map[string]string{}
+	for _, root := range []string{r.Shows, r.Movies} {
+		if root == "" {
+			continue
+		}
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				report.Issues = append(report.Issues, HealthIssue{Kind: "unreadable", Path: path})
+				return nil
+			}
+			if d.IsDir() {
+				if root == r.Shows && filepath.Dir(filepath.Dir(path)) == filepath.Clean(root) {
+					if n := scanner.SeasonNumber(d.Name()); n >= 0 {
+						key := fmt.Sprintf("%s/%d", filepath.Dir(path), n)
+						if first, ok := seasons[key]; ok {
+							report.Issues = append(report.Issues, HealthIssue{Kind: "duplicate-season", Path: path, Related: first})
+						} else {
+							seasons[key] = path
+						}
+					}
+				}
+			} else if scanner.IsVideo(d.Name()) && !tracked[path] && !strings.HasPrefix(d.Name(), ".") {
+				report.Issues = append(report.Issues, HealthIssue{Kind: "untracked", Path: path})
+			}
+			return nil
+		})
+		if err != nil {
+			return report, err
+		}
+	}
+	return report, nil
+}

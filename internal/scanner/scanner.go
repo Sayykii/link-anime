@@ -71,7 +71,7 @@ func ScanLibrary(mediaDir string) ([]models.Show, error) {
 				continue
 			}
 
-			seasonNum := parseSeasonDir(se.Name())
+			seasonNum := SeasonNumber(se.Name())
 			if seasonNum < 0 {
 				// Count loose videos at show root that might be in non-season dirs
 				continue
@@ -250,7 +250,7 @@ func FindSeasonDirs(sourcePath string) map[int]string {
 		if !entry.IsDir() {
 			continue
 		}
-		snum := parseSeasonDir(entry.Name())
+		snum := SeasonNumber(entry.Name())
 		if snum >= 0 {
 			result[snum] = filepath.Join(sourcePath, entry.Name())
 		}
@@ -265,7 +265,7 @@ func SeasonDestination(showDir string, number int) string {
 	entries, _ := os.ReadDir(showDir)
 	name := ""
 	for _, entry := range entries {
-		if !entry.IsDir() || parseSeasonDir(entry.Name()) != number {
+		if !entry.IsDir() || SeasonNumber(entry.Name()) != number {
 			continue
 		}
 		if name == "" || entry.Name() == defaultName {
@@ -287,7 +287,7 @@ func CountVideosIn(dir string) int {
 
 var reSeasonDir = regexp.MustCompile(`(?i)^(?:season\s*0*(\d+)|s0*(\d+))(?:\s|$)`)
 
-func parseSeasonDir(name string) int {
+func SeasonNumber(name string) int {
 	m := reSeasonDir.FindStringSubmatch(name)
 	if m == nil {
 		return -1

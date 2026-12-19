@@ -45,25 +45,49 @@ type DownloadItem struct {
 
 // LinkRequest is the payload for creating hardlinks.
 type LinkRequest struct {
-	Source string `json:"source"` // folder/file name in downloads dir
-	Type   string `json:"type"`   // "series" or "movie"
-	Name   string `json:"name"`   // show name or movie name
-	Season int    `json:"season"` // season number (series only)
-	DryRun bool   `json:"dryRun"`
+	SeasonMap map[int]int `json:"seasonMap,omitempty"` // optional season pack corrections
+	Remember  bool        `json:"remember,omitempty"`
+	Source    string      `json:"source"` // folder/file name in downloads dir
+	Type      string      `json:"type"`   // "series" or "movie"
+	Name      string      `json:"name"`   // show name or movie name
+	Season    int         `json:"season"` // season number (series only)
+	DryRun    bool        `json:"dryRun"`
 }
 
 // LinkResult describes the outcome of a link operation.
 type LinkResult struct {
-	Linked  int      `json:"linked"`
-	Skipped int      `json:"skipped"`
-	Failed  int      `json:"failed"`
-	Size    int64    `json:"size"`
-	DestDir string   `json:"destDir"`
-	Files   []string `json:"files"`
+	BatchID   string     `json:"batchId,omitempty"`
+	Details   []FilePlan `json:"details,omitempty"`
+	Conflicts int        `json:"conflicts"`
+	Error     string     `json:"error,omitempty"`
+	Linked    int        `json:"linked"`
+	Skipped   int        `json:"skipped"`
+	Failed    int        `json:"failed"`
+	Size      int64      `json:"size"`
+	DestDir   string     `json:"destDir"`
+	Files     []string   `json:"files"`
+}
+
+type FilePlan struct {
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	Status      string `json:"status"`
+	Reason      string `json:"reason,omitempty"`
+	Size        int64  `json:"size"`
+	Season      int    `json:"season"`
+	Identity    string `json:"-"`
+}
+
+type LinkBatch struct {
+	ID       string       `json:"id,omitempty"`
+	Revision string       `json:"revision"`
+	Results  []LinkResult `json:"results"`
 }
 
 // HistoryEntry records a past link operation.
 type HistoryEntry struct {
+	BatchID   string    `json:"batchId"`
+	Undone    int       `json:"undone"`
 	ID        int64     `json:"id"`
 	Timestamp time.Time `json:"timestamp"`
 	MediaType string    `json:"mediaType"`
@@ -121,10 +145,11 @@ type WSMessage struct {
 
 // LinkProgress is sent over WebSocket during linking.
 type LinkProgress struct {
-	File    string `json:"file"`
-	Status  string `json:"status"` // "linked", "skipped", "failed"
-	Current int    `json:"current"`
-	Total   int    `json:"total"`
+	Revision string `json:"revision,omitempty"`
+	File     string `json:"file"`
+	Status   string `json:"status"` // "linked", "skipped", "failed"
+	Current  int    `json:"current"`
+	Total    int    `json:"total"`
 }
 
 // TorrentStatus represents a torrent in qBittorrent.

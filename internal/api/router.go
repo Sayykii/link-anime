@@ -65,6 +65,10 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 			// Link operations
 			r.Post("/link", s.handleLink)
 			r.Post("/link/preview", s.handleLinkPreview)
+			r.Post("/link/batch/preview", s.handleBatchPreview)
+			r.Post("/link/batch", s.handleBatch)
+			r.Get("/link/mappings", s.handleMappings)
+			r.Delete("/link/mappings", s.handleForgetMapping)
 			r.Get("/link/unlink/preview", s.handleUnlinkPreview)
 			r.Delete("/link/unlink", s.handleUnlink)
 			r.Get("/link/linked-sources", s.handleLinkedSources)
@@ -74,6 +78,10 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 
 			// History
 			r.Get("/history", s.handleGetHistory)
+			r.Get("/history/batches", s.handleHistoryBatches)
+			r.Get("/history/batches/{id}", s.handleBatchFiles)
+			r.Post("/history/batches/{id}/undo", s.handleBatchUndo)
+			r.Get("/library/health", s.handleHealth)
 
 			// Settings
 			r.Get("/settings", s.handleGetSettings)

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -42,6 +43,20 @@ func Close() {
 
 func migrate() error {
 	migrations := []string{
+		`CREATE TABLE IF NOT EXISTS link_directories (
+			path TEXT PRIMARY KEY,
+			identity TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS release_mappings (
+			title TEXT NOT NULL,
+			source_season INTEGER NOT NULL,
+			source_kind TEXT NOT NULL,
+			season_map TEXT NOT NULL,
+			media_type TEXT NOT NULL,
+			name TEXT NOT NULL,
+			season INTEGER NOT NULL,
+			PRIMARY KEY (title, source_season, source_kind)
+		)`,
 		`CREATE TABLE IF NOT EXISTS folder_matches (
 			server    TEXT NOT NULL,
 			path      TEXT NOT NULL,
@@ -101,6 +116,9 @@ func migrate() error {
 	// Column additions (ALTER TABLE doesn't support IF NOT EXISTS in SQLite,
 	// so we ignore "duplicate column" errors)
 	alterMigrations := []string{
+		`ALTER TABLE history ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE linked_files ADD COLUMN identity TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE linked_files ADD COLUMN undone INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE rss_rules ADD COLUMN filter TEXT DEFAULT 'noremakes'`,
 		`ALTER TABLE rss_rules ADD COLUMN category TEXT DEFAULT '1_2'`,
 		`ALTER TABLE rss_rules ADD COLUMN groups TEXT DEFAULT ''`,
@@ -109,10 +127,17 @@ func migrate() error {
 	}
 
 	for _, m := range alterMigrations {
-		DB.Exec(m) // ignore "duplicate column" errors
+		if _, err := DB.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			return err
+		}
 	}
 
-	return nil
+	// Each pre-batch operation stands alone. Its original grouping is unknowable.
+	_, err := DB.Exec(`UPDATE history SET batch_id='legacy-' || id WHERE batch_id='';
+		CREATE INDEX IF NOT EXISTS history_batch ON history(batch_id);
+		CREATE INDEX IF NOT EXISTS linked_history ON linked_files(history_id);
+		CREATE INDEX IF NOT EXISTS linked_path ON linked_files(file_path);`)
+	return err
 }
 
 // GetSetting retrieves a setting by key.
