@@ -175,6 +175,7 @@ export interface FileSafetyInfo {
 }
 
 export interface UnlinkPreview {
+  revision?: string
   safeFiles: FileSafetyInfo[] | null
   unsafeFiles: FileSafetyInfo[] | null
   totalFiles: number

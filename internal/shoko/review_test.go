@@ -1,6 +1,7 @@
 package shoko
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -131,7 +132,7 @@ func TestVerifyEpisodeIndexAndDuplicates(t *testing.T) {
 		{Path: "other.mkv", Status: "recognized", Matches: []Reference{{Series: 3, Episode: 1}}},
 		{Path: "missing.mkv", Status: "recognized", Matches: []Reference{{Series: 2, Episode: 3}}},
 	}
-	if err := c.verifyEpisodes(rows); err != nil {
+	if err := c.verifyMatches(readOptions{ctx: context.Background(), refresh: true}, rows); err != nil {
 		t.Fatal(err)
 	}
 	if !rows[0].NeedsReview() || rows[0].Status != "recognized" || len(rows[0].Duplicates) != 1 || rows[0].Duplicates[0] != rows[1].Path || *rows[0].Matches[0].Number != 43 || rows[0].Matches[0].Title != "Start" {
@@ -141,7 +142,7 @@ func TestVerifyEpisodeIndexAndDuplicates(t *testing.T) {
 		t.Fatal(rows)
 	}
 	incomplete = true
-	if err := c.verifyEpisodes(rows); err == nil {
+	if err := c.verifyMatches(readOptions{ctx: context.Background(), refresh: true}, rows); err == nil {
 		t.Fatal("accepted incomplete page")
 	}
 }

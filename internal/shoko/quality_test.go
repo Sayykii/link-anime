@@ -1,6 +1,7 @@
 package shoko
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -80,7 +81,7 @@ func TestInspectionWithoutOptionalPlacements(t *testing.T) {
 		{ID: 1, Path: "another.mkv", Quality: &FileQuality{}, Status: "recognized", Matches: []Reference{{Series: 2, Episode: 77}}},
 		{ID: 2, Path: "unknown.mkv", Quality: &FileQuality{}, Status: "recognized", Matches: []Reference{{Series: 2, Episode: 78}}},
 	}
-	if err := New(srv.URL, "test").verifyEpisodes(rows); err != nil {
+	if err := New(srv.URL, "test").verifyMatches(readOptions{ctx: context.Background(), refresh: true}, rows); err != nil {
 		t.Fatal(err)
 	}
 	ref := rows[0].Matches[0]

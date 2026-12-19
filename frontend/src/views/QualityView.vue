@@ -3,6 +3,7 @@ import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowUpRight, Check, ChevronRight, CircleCheck, Layers, Loader2, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-vue-next'
 import { useApi } from '@/composables/useApi'
+import { useWebSocket } from '@/composables/useWebSocket'
 import { useLibraryStore } from '@/stores/library'
 import { preferences, qualityEpisodes, type QualityEpisode } from '@/lib/quality'
 import { titleMatches } from '@/lib/collection'
@@ -39,9 +40,10 @@ const summary = computed(() => {
   return [p.minimum ? p.minimum + 'p minimum' : 'Any resolution', p.codecs.join(' / '), p.sources.join(' / '),
     p.groups.join(', '), p.audio.join(' + '), p.dual && 'Dual audio'].filter(Boolean).join(' · ')
 })
-const episodes = computed(() => qualityEpisodes(library.files, catalog.value, profiles.value))
+const files = computed(() => scope.value ? library.filesFor(scope.value) : library.files)
+const episodes = computed(() => qualityEpisodes(files.value, catalog.value, profiles.value))
 const detail = computed(() => episodes.value.find(e => e.key === selected.value))
-const partial = computed(() => library.files.some(f => f.quality?.partial))
+const partial = computed(() => files.value.some(f => f.quality?.partial))
 const scoped = computed(() => episodes.value.filter(e => !scope.value || e.series === scope.value))
 const duplicates = computed(() => scoped.value.filter(e => e.versions.length > 1))
 const pending = computed(() => duplicates.value.filter(e => e.ref.keep == null))
@@ -82,6 +84,7 @@ watch(scope, () => {
   query.value = ''
   unreviewed.value = false
   selected.value = ''
+  if (!library.inspected) load()
 })
 function changeScope(id: number) {
   router.replace({ path: '/quality', query: id ? { series: id } : {} })
@@ -101,23 +104,42 @@ function saved(p: QualityProfile | null) {
   profiles.value = next
   editing.value = undefined
 }
+let revision = 0
+const needsRefresh = ref(false)
 async function load(refresh = false) {
+  const request = ++revision
+  needsRefresh.value = false
   loading.value = true
   error.value = profileError.value = ''
-  const prefs = api.qualityProfiles().then(p => { profiles.value = p }).catch(() => {
+  const prefs = api.qualityProfiles().then(p => { if (request === revision) profiles.value = p }).catch(() => {
+    if (request !== revision) return
     profileError.value = 'Could not load preferences. Refresh before reviewing upgrades.'
   })
   try {
-    await library.inspect(refresh)
-    if (!library.inspectionError) catalog.value = await api.catalog()
+    await library.inspect(refresh, scope.value || undefined)
+    if (request === revision && !library.inspectionError) {
+      const titles = await api.catalog()
+      if (request === revision) catalog.value = titles
+    }
   } catch (e) {
+    if (request !== revision) return
     error.value = e instanceof Error ? e.message : 'Could not read the catalog.'
   } finally {
     await prefs
-    loading.value = false
+    if (request === revision) loading.value = false
   }
 }
 onMounted(() => load())
+function resync() {
+  if (selected.value || editing.value != null || loading.value) needsRefresh.value = true
+  else load()
+}
+const { on } = useWebSocket()
+on('resync', resync)
+on('shoko_verified', resync)
+watch([selected, editing, loading], () => {
+  if (needsRefresh.value && !selected.value && editing.value == null && !loading.value) load()
+})
 </script>
 
 <template>

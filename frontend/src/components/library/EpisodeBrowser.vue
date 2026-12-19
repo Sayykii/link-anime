@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, CalendarClock, Check, CircleDashed, Download, Eye, LayoutGrid, List, Search, TriangleAlert } from 'lucide-vue-next'
 import { coverage, filesForEpisodes, formattedAirDate, problem, synopsis } from '@/lib/collection'
 import { episodeCode, episodeGroups, episodeQuery, episodeState, episodeTitle, indexTransfers, placement, transferLabel } from '@/lib/episodes'
@@ -10,11 +10,11 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import LibraryFile from './LibraryFile.vue'
 
-const props = defineProps<{ series: ShokoSeries; episodes: ShokoEpisode[]; files: ShokoReview[] }>()
-const emit = defineEmits<{ review: [file: ShokoReview]; files: [] }>()
+const props = defineProps<{ series: ShokoSeries; episodes: ShokoEpisode[]; files: ShokoReview[]; stale?: boolean }>()
+const emit = defineEmits<{ review: [file: ShokoReview]; files: []; inspect: [refresh?: boolean] }>()
 const library = useLibraryStore()
 const transfers = useTransfers()
-const lookup = computed(() => indexTransfers(transfers.torrents))
+const lookup = computed(() => indexTransfers(transfers.status === 'ready' ? transfers.torrents : []))
 const filesByEpisode = computed(() => filesForEpisodes(props.series.IDs.ID, props.files))
 const movie = computed(() => props.series.AniDB?.Type === 'Movie')
 const list = ref(false)
@@ -46,6 +46,9 @@ function info(ep: ShokoEpisode) {
 }
 const groups = computed(() => episodeGroups(props.episodes, movie.value).map(g => ({ ...g, list: g.list.map(info) })))
 const current = computed(() => selected.value != null ? groups.value.flatMap(g => g.list).find(x => x.ep.IDs.ID === selected.value) : undefined)
+watch([selected, () => props.stale], () => {
+  if (current.value?.ep.Size && !props.stale) emit('inspect')
+})
 const counts = computed(() => {
   const main = groups.value.flatMap(g => g.list).filter(row => row.ep.AniDB?.Type === 'Episode')
   const count = (state: string) => main.filter(row => row.state === state).length
@@ -121,8 +124,9 @@ function review(file: ShokoReview) {
       </div>
       <section v-if="current.ep.Size || current.files.length" class="min-w-0 border-t pt-4">
         <h3 class="font-semibold">Episode files</h3>
-        <p v-if="library.inspecting" class="mt-2 text-sm text-muted-foreground">Checking local files…</p>
-        <p v-else-if="library.inspectionError" class="mt-2 text-sm">{{ library.inspectionError }} <button class="underline" @click="library.inspect(true)">Retry</button></p>
+        <p v-if="stale" class="mt-2 text-sm text-muted-foreground">Reconnect to verify files.</p>
+        <p v-else-if="library.inspecting" class="mt-2 text-sm text-muted-foreground">Checking local files…</p>
+        <p v-else-if="library.inspectionError" class="mt-2 text-sm">{{ library.inspectionError }} <button class="underline" @click="emit('inspect', true)">Retry</button></p>
         <p v-else-if="!current.files.length" class="mt-2 text-sm text-muted-foreground">
           Shoko reports a file, but no matching path was verified in this library.
           <button class="underline" @click="selected = undefined; emit('files')">Check files and matches</button>

@@ -22,6 +22,8 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 - **RSS Watch** previews ranked releases and supports approval before downloading, automatic linking and retries
 - **Shoko review** tracks imports, checks file recognition and lets you correct single-episode assignments
 - **Activity** records downloads, RSS decisions, links and Shoko jobs, with unresolved alerts on the dashboard
+- **Tasks** tracks scans, Shoko syncs, backups and checks even when you close the browser
+- **System health** checks integrations, storage, RSS and recovery status and offers a diagnostic report
 - **Backups** saves verified SQLite copies, exports portable preferences and lets you preview, restore and roll back from a phone
 - **Notifications** — Discord webhooks, ntfy, or generic webhook on link/download events
 - **Download monitor** — polls qBit every 5s, broadcasts live progress via WebSocket, notifies on completion
@@ -60,6 +62,13 @@ Open a title to see its alternate names, dates, studios, genres, rating and rela
 - **Files and matches** lists files linked to the series or its local folders. **Review link** opens that file in the Repair center. Files outside link-anime history have no recorded download to check. Several files for one episode can be intentional alternate releases.
 - **Identify file** or **Review match** opens the current Shoko assignment. Search for a series, choose an episode or special, then review and confirm the proposed assignment. **Rescan file** also requires confirmation. These operations affect Shoko and all locations of the Shoko file. Only a verified file reference can be edited. Use Shoko's own editor to replace a multi-episode mapping.
 
+**Manage folder** checks the live files before unlinking. If a folder
+contains the last copy of a video, **Remove safe only** keeps that copy.
+The app checks your selection again after the safety backup. Review it
+again if the files, hardlink counts or storage changed. API clients that
+request last-copy deletion must send the `revision` from the current
+`GET /api/link/unlink/preview` with `DELETE /api/link/unlink`.
+
 ## Comparing releases and finding upgrades
 
 Open **Release quality** in the sidebar or from a Library title. **All** groups verified Shoko files by series and episode. Multiple locations for one Shoko file count as one version. **Details** shows resolution, codec, bit depth, group, source, audio languages, subtitles, bitrate and size. An asterisk marks a filename or release title estimate. Unknown fields alone never trigger upgrade suggestions.
@@ -92,6 +101,46 @@ Use **Activity → Timeline** for alerts and retries. Dismissing an alert leaves
 Shoko review compares active History entries by relative path and size, then checks the linked episode IDs against Shoko's series and local episodes. The app checks recent links again while identification is pending. A timeout or failed lookup appears in Activity. Use **Refresh** after long imports.
 
 A **Check season** hint compares an explicit `S02E01` filename with its library folder. AniDB can number episodes continuously across seasons, so its episode number is shown for comparison only. A verified season match or an unambiguous placement in that season clears the filename hint. Other warnings remain visible. Review the file, current assignment and affected locations before confirming a rescan or correction. These actions change Shoko and may require admin permissions. Use Shoko's editor for multi-episode assignments. History undo only removes library links.
+
+## Tasks and system health
+
+Open **Tasks → Start task** to start a scan, sync metadata, back up the
+database or check its integrity. Work runs on the server. You can leave
+the page or close the browser and return to check progress. On a phone,
+tap the active task count in the header to reopen the queue.
+
+- **Scan for changes** checks the shows, movies and downloads folders and
+  reuses unchanged entries. The app checks at startup, after downloads or
+  link changes, and every five minutes. It also rereads files every six
+  hours to catch in-place edits and hardlink count changes.
+- **Force full rescan** reads every file again. If System health reports
+  a changed mount, verify that the expected host storage is mounted first.
+  A missing directory or an empty replacement for a populated volume
+  keeps the previous index available for read-only browsing.
+- **Sync Shoko metadata** reads the catalog, releases and local episodes.
+  It never starts an import or changes episode assignments.
+- Queued work can be cancelled. Once running, only scans and Shoko syncs
+  support cancellation. Completed steps stay in place. After a server
+  restart, interrupted jobs appear as failed. Check the result before
+  retrying, especially if a backup was in progress.
+
+The index files (`index-shows.json`, `index-movies.json` and
+`index-downloads.json`) and up to 60 finished tasks (`tasks.json`)
+stay in `LA_DATA_DIR`. Repeated automatic tasks with the same result
+share one history entry. These files are separate from SQLite backups.
+The indexes contain local paths, so keep the data directory private.
+
+**System health → Check now** shows server uptime and version, Shoko and
+qBittorrent response times, SQLite health, free space, RSS status and
+backup availability. A storage warning appears below 5% free space.
+**Download diagnostics** saves a JSON report with check results, capacities
+and timestamps. It excludes credentials, URLs, paths, titles and logs.
+Both screens require a signed-in browser session.
+
+After a disconnect, Downloads shows a snapshot until fresh torrent progress
+arrives. Returning to the app refreshes the current status. If a change
+times out, check the result before submitting it again. The app only
+retries transient reads automatically.
 
 ## Backups and recovery
 
@@ -279,7 +328,16 @@ If qBittorrent or Shoko Server run in separate Docker containers on the same hos
 
 The integration targets Shoko Server 6.0.1 and API v3. In **Settings**, use **Test Connection** to check the entered URL, version and permissions before saving. Automatic imports require a Shoko admin API key. Testing the connection does not run an import.
 
-The Library caches Shoko catalog and file data for two minutes. Use **Refresh** to reload them immediately. Use **Manage folder** on a title or open an unmatched folder directly. Expand a season and select **Match season** to choose a different Shoko series for a sequel or specials. A saved season choice takes precedence over the parent folder. **Leave unmatched** prevents automatic matching. **Restore automatic match** removes a saved choice and falls back to the parent or file evidence. These choices are stored in link-anime for that server and local path. They leave the files and Shoko metadata untouched.
+Library shows local titles while Shoko loads. Returning to a series or
+the library reuses recent results. Open a local episode or **Files and
+matches** to inspect releases. The server shares Shoko catalog, episode
+and file reads for two minutes and expires them after imports or
+corrections. **Refresh series** reloads the selected title. Use the
+Library refresh button to check the whole catalog. If Shoko is offline,
+a warning identifies saved details that may be out of date. File changes
+require fresh verification.
+
+Use **Manage folder** on a title or open an unmatched folder directly. Expand a season and select **Match season** to choose a different Shoko series for a sequel or specials. A saved season choice takes precedence over the parent folder. **Leave unmatched** prevents automatic matching. **Restore automatic match** removes a saved choice and falls back to the parent or file evidence. These choices are stored in link-anime for that server and local path. They leave the files and Shoko metadata untouched.
 
 For a folder download, the wizard links videos directly inside recognized season directories, or directly in the download folder if it has no season directories. It excludes nested extras from the pending count. Existing season directories such as `S01` and `Season 01` are reused. Season zero also recognizes an existing `Specials` folder. Existing duplicates are left in place.
 

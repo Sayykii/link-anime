@@ -41,6 +41,10 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	roots := s.linkRoots()
+	if err := s.canLink(req.Items); err != nil {
+		jsonError(w, err.Error(), 503)
+		return
+	}
 	batch, err := linker.ExecuteProtected(req.Items, req.Revision, roots.Downloads, roots.Shows, roots.Movies, s.Hub, s.BeforeBatch)
 	if err != nil {
 		status := http.StatusInternalServerError
@@ -110,12 +114,8 @@ func (s *Server) handleBatchUndo(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "invalid selection", 400)
 		return
 	}
-	if !s.protect(w, "Before batch undo") {
-		return
-	}
-	result, err := s.linkRoots().Undo(chi.URLParam(r, "id"), req.FileIDs)
-	if err != nil {
-		jsonError(w, err.Error(), 400)
+	result := s.undoSelected(w, chi.URLParam(r, "id"), req.FileIDs, "Before batch undo")
+	if result == nil {
 		return
 	}
 	if result.Linked > 0 {
@@ -124,7 +124,46 @@ func (s *Server) handleBatchUndo(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, result)
 }
 
+func (s *Server) undoSelected(w http.ResponseWriter, batch string, ids []int64, reason string) *models.LinkResult {
+	roots := s.linkRoots()
+	files, err := roots.BatchFiles(batch)
+	if err != nil {
+		jsonError(w, "Could not verify this batch.", 400)
+		return nil
+	}
+	selected := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	var paths, sources []string
+	for _, f := range files {
+		if selected[f.ID] {
+			paths = append(paths, f.FilePath)
+			sources = append(sources, f.SourcePath)
+		}
+	}
+	if len(ids) == 0 || len(paths) != len(ids) {
+		jsonError(w, "Choose files from this batch.", 400)
+		return nil
+	}
+	if !s.protectChange(w, reason, paths...) {
+		return nil
+	}
+	result, err := roots.Undo(batch, ids)
+	if err != nil {
+		jsonError(w, err.Error(), 400)
+		return nil
+	}
+	if result.Linked > 0 {
+		s.changedPaths(append(sources, result.Files...)...)
+	}
+	return result
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if !s.canChangeLibrary(w) {
+		return
+	}
 	report, err := s.linkRoots().CheckHealth()
 	if err != nil {
 		jsonError(w, err.Error(), 500)
@@ -143,7 +182,14 @@ func (s *Server) repairHandler(apply bool) http.HandlerFunc {
 		roots := s.linkRoots()
 		run := roots.PreviewRepair
 		if apply {
-			if !s.protect(w, "Before library repair") {
+			// A repair stays within the library recorded for this file. ApplyRepair
+			// repeats its preview under the filesystem lock after the safety copy.
+			var path string
+			if database.DB.QueryRowContext(r.Context(), "SELECT file_path FROM linked_files WHERE id=?", input.FileID).Scan(&path) != nil {
+				jsonError(w, "This file changed. Preview the repair again.", 409)
+				return
+			}
+			if !s.protectChange(w, "Before library repair", path) {
 				return
 			}
 			run = roots.ApplyRepair
@@ -154,6 +200,7 @@ func (s *Server) repairHandler(apply bool) http.HandlerFunc {
 			return
 		}
 		if apply {
+			s.changedPaths(plan.OldPath, plan.NewPath, plan.OldSource, plan.NewSource)
 			title := "Library repair applied"
 			if plan.Undo {
 				title = "Library repair undone"

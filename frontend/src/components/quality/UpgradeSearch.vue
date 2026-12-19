@@ -32,7 +32,7 @@ const columns = computed(() => !candidate.value ? [] : [
   { name: 'Nyaa result', release: detectTitle(candidate.value.title), size: candidate.value.size },
 ])
 function queued(result: NyaaResult) {
-  return transfers.torrents.some(t => result.infoHash ? t.hash.toLowerCase() === result.infoHash.toLowerCase() : t.name === result.title)
+  return transfers.status === 'ready' && transfers.torrents.some(t => result.infoHash ? t.hash.toLowerCase() === result.infoHash.toLowerCase() : t.name === result.title)
 }
 async function search() {
   if (!query.value.trim() || loading.value) return

@@ -70,6 +70,7 @@ async function queue() {
   finally { busy.value = false }
 }
 onMounted(() => { check(); load(true) })
+useWebSocket().on('resync', () => { check(); load() })
 useWebSocket().on('shoko_verified', () => { check(); load() })
 useWebSocket().on('shoko_import', data => { if ((data as { queued: boolean }).queued) queued.value = true })
 useIntervalFn(() => { if (!document.hidden && active.value) check() }, 5000)

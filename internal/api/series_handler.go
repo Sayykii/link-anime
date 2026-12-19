@@ -29,7 +29,7 @@ func (s *Server) handleSeriesExtras(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "invalid series ID", 400)
 		return
 	}
-	extras := c.Extras(id)
+	extras := c.ExtrasContext(r.Context(), id, r.URL.Query().Get("refresh") == "true")
 	browser := settingOr("shoko_web_url", "")
 	if browser == "" {
 		if u, err := url.Parse(c.ServerURL()); err == nil && !strings.EqualFold(u.Hostname(), "host.docker.internal") {

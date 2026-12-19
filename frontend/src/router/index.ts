@@ -43,6 +43,8 @@ const router = createRouter({
     { path: '/missing', name: 'missing', component: () => import('@/views/MissingView.vue') },
     { path: '/repairs', name: 'repairs', component: () => import('@/views/RepairCenterView.vue') },
     { path: '/activity', name: 'activity', component: () => import('@/views/ActivityView.vue') },
+    { path: '/tasks', name: 'tasks', component: () => import('@/views/TasksView.vue') },
+    { path: '/system', name: 'system', component: () => import('@/views/SystemView.vue') },
     { path: '/backups', name: 'backups', component: () => import('@/views/BackupsView.vue') },
     {
       path: '/history',

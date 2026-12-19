@@ -96,6 +96,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 	// Reinitialize clients with new settings
 	s.ReinitClients()
+	s.wakeIndex()
 
 	jsonOK(w, map[string]bool{"ok": true})
 }

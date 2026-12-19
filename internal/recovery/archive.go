@@ -219,6 +219,9 @@ var tables = []string{
 }
 
 func inspect(db *sql.DB, schema int) (Counts, error) {
+	return inspectWithProgress(db, schema, nil)
+}
+func inspectWithProgress(db *sql.DB, schema int, publish Progress) (Counts, error) {
 	var counts Counts
 	var actual int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&actual); err != nil || actual != schema {
@@ -230,6 +233,7 @@ func inspect(db *sql.DB, schema int) (Counts, error) {
 		OR (type='table' AND upper(ltrim(sql)) NOT LIKE 'CREATE TABLE %')`).Scan(&unexpected); err != nil || unexpected != 0 {
 		return counts, errors.New("unsupported database objects")
 	}
+	publish.report("Checking SQLite pages and references", 1, 2)
 	if err := integrity(db); err != nil {
 		return counts, err
 	}
@@ -265,7 +269,8 @@ func statistics(db querier, schema int) (Counts, error) {
 
 // Publish only after validating SQLite and reading the complete ZIP back.
 // VACUUM INTO includes committed WAL data without copying live files.
-func (m *Manager) snapshot(kind, reason, version string, schema int) (Backup, error) {
+func (m *Manager) snapshot(kind, reason, version string, schema int, publish Progress) (Backup, error) {
+	publish.report("Snapshotting SQLite", 0, 5)
 	var zero Backup
 	if err := os.MkdirAll(m.Dir, 0700); err != nil {
 		return zero, err
@@ -279,6 +284,7 @@ func (m *Manager) snapshot(kind, reason, version string, schema int) (Backup, er
 	if _, err = database.DB.Exec("VACUUM INTO ?", snap.Name()); err != nil {
 		return zero, fmt.Errorf("could not snapshot SQLite: %w", err)
 	}
+	publish.report("Checking database integrity", 1, 5)
 	src, err := openSnapshot(snap.Name())
 	if err != nil {
 		return zero, err
@@ -288,6 +294,7 @@ func (m *Manager) snapshot(kind, reason, version string, schema int) (Backup, er
 	if err != nil {
 		return zero, err
 	}
+	publish.report("Writing backup archive", 2, 5)
 	meta := Manifest{Format: Format, ID: uuid.NewString(), Kind: kind, Reason: reason, Created: m.now().UTC(), Version: version, Schema: schema, Counts: counts}
 	tmp, err := os.CreateTemp(m.Dir, ".archive-*")
 	if err != nil {
@@ -298,6 +305,7 @@ func (m *Manager) snapshot(kind, reason, version string, schema int) (Backup, er
 	if err := writeArchive(tmp, snap, &meta); err != nil {
 		return zero, err
 	}
+	publish.report("Verifying backup contents", 3, 5)
 	b, err := readArchive(tmp, io.Discard)
 	if err != nil {
 		return zero, err
@@ -305,6 +313,7 @@ func (m *Manager) snapshot(kind, reason, version string, schema int) (Backup, er
 	if err = tmp.Close(); err != nil {
 		return zero, err
 	}
+	publish.report("Saving verified backup", 4, 5)
 	if err = os.Rename(tmp.Name(), m.filename(meta.ID)); err != nil {
 		return zero, err
 	}
@@ -316,6 +325,7 @@ func (m *Manager) snapshot(kind, reason, version string, schema int) (Backup, er
 	if err = dir.Sync(); err != nil {
 		return zero, err
 	}
+	publish.report("Backup verified", 5, 5)
 	return b, nil
 }
 

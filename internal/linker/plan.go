@@ -193,6 +193,12 @@ func summarize(row *models.LinkResult) {
 // The revision detects changes between review and execution, including a
 // download being replaced in place by another release of the same size.
 func Preview(items []models.LinkRequest, downloads, shows, movies string) *models.LinkBatch {
+	batch, _ := preview(items, downloads, shows, movies)
+	return batch
+}
+
+func preview(items []models.LinkRequest, downloads, shows, movies string) (*models.LinkBatch, map[string]os.FileInfo) {
+	mounts := map[string]os.FileInfo{}
 	batch := &models.LinkBatch{Results: make([]models.LinkResult, len(items))}
 	targets := map[string]*models.FilePlan{}
 	hash := fnv.New128a()
@@ -200,6 +206,26 @@ func Preview(items []models.LinkRequest, downloads, shows, movies string) *model
 	enc.Encode(items)
 	for i, req := range items {
 		row, err := planSource(req, downloads, shows, movies)
+		// Include the live mount identities in the user's preview. A volume
+		// replaced between preview and execution requires a fresh decision.
+		target := shows
+		if req.Type == "movie" {
+			target = movies
+		}
+		for _, root := range []string{downloads, target} {
+			if _, known := mounts[root]; known {
+				continue
+			}
+			info, statErr := os.Stat(root)
+			if statErr != nil || !info.IsDir() {
+				if err == nil {
+					err = errors.New("check library and download mounts before linking")
+				}
+				break
+			}
+			enc.Encode(identity(info))
+			mounts[root] = info
+		}
 		if err != nil {
 			row.Error = err.Error()
 			row.Details = nil
@@ -225,7 +251,7 @@ func Preview(items []models.LinkRequest, downloads, shows, movies string) *model
 	}
 	enc.Encode(batch.Results)
 	batch.Revision = fmt.Sprintf("%x", hash.Sum(nil))
-	return batch
+	return batch, mounts
 }
 
 // Link retains the single-source API for RSS, the userscript and older clients.
@@ -258,7 +284,7 @@ func Execute(items []models.LinkRequest, revision, downloads, shows, movies stri
 func ExecuteProtected(items []models.LinkRequest, revision, downloads, shows, movies string, hub *ws.Hub, beforeBatch func() error) (*models.LinkBatch, error) {
 	operations.Lock()
 	defer operations.Unlock()
-	batch := Preview(items, downloads, shows, movies)
+	batch, mounts := preview(items, downloads, shows, movies)
 	if revision != "" && batch.Revision != revision {
 		return nil, ErrChanged
 	}
@@ -283,6 +309,11 @@ func ExecuteProtected(items []models.LinkRequest, revision, downloads, shows, mo
 	if beforeBatch != nil && ready > 0 && (ready > 1 || len(items) > 1) {
 		if err := beforeBatch(); err != nil {
 			return nil, err
+		}
+	}
+	for path, before := range mounts {
+		if current, err := os.Stat(path); err != nil || !os.SameFile(before, current) {
+			return nil, ErrChanged
 		}
 	}
 	batch.ID = uuid.NewString()

@@ -13,7 +13,9 @@ import (
 	"link-anime/internal/qbit"
 	"link-anime/internal/recovery"
 	"link-anime/internal/rss"
+	"link-anime/internal/scanner"
 	"link-anime/internal/shoko"
+	"link-anime/internal/tasks"
 	"link-anime/internal/ws"
 
 	"github.com/go-chi/chi/v5"
@@ -31,6 +33,11 @@ type Server struct {
 	Recovery       *recovery.Manager
 	Maintenance    sync.RWMutex
 	recoveryChecks sync.WaitGroup
+	indexOnce      sync.Once
+	index          *scanner.Index
+	scanWake       chan struct{}
+	Tasks          *tasks.Queue
+	started        time.Time
 
 	qualityMu        sync.Mutex
 	importMu         sync.Mutex
@@ -61,16 +68,22 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 		// restore. Recovery handlers take their own locks around DB work.
 		r.With(auth.Middleware).Get("/ws", s.handleWS)
 		r.With(auth.Middleware).Route("/recovery", s.recoveryRoutes)
+		r.With(auth.Middleware).Route("/tasks", s.taskRoutes)
 
 		// Protected routes
 		r.Group(func(r chi.Router) {
 			r.Use(auth.Middleware)
 			r.Use(s.maintenanceGuard)
 
+			r.With(sessionOnly).Get("/system/health", s.handleSystem)
+			r.With(sessionOnly).Get("/system/diagnostics", s.handleSystem)
+			r.Get("/rss/status", func(w http.ResponseWriter, _ *http.Request) { jsonOK(w, feedHealth()) })
+
 			// Library
 			r.Get("/library/shows", s.handleGetShows)
 			r.Get("/library/movies", s.handleGetMovies)
 			r.Get("/library/stats", s.handleGetStats)
+			r.Get("/library/folder", s.handleFolder)
 
 			// Downloads
 			r.Get("/downloads", s.handleGetDownloads)

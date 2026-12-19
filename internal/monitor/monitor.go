@@ -23,6 +23,7 @@ type DownloadMonitor struct {
 	interval   time.Duration
 
 	OnSnapshot   func([]models.TorrentStatus)
+	OnComplete   func([]models.TorrentStatus)
 	Background   sync.Locker
 	disconnected bool
 	issues       map[string]string
@@ -161,6 +162,9 @@ func (m *DownloadMonitor) poll() {
 		}
 	}
 
+	if len(completed) > 0 && m.OnComplete != nil {
+		m.OnComplete(completed)
+	}
 	rss.AttachTitles(torrents)
 	// Broadcast torrent progress to all WebSocket clients
 	m.hub.Broadcast(models.WSMessage{

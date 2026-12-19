@@ -1,6 +1,7 @@
 package shoko
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -130,28 +131,111 @@ func (f indexedFile) details(partial bool) FileQuality {
 	return q
 }
 
-func (c *Client) readFiles(details bool) ([]shokoFile, error) {
+const detailPageSize = 150
+
+func (c *Client) filePage(opts readOptions, details bool, page int) ([]shokoFile, int, error) {
 	include, size := "XRefs", 500
 	if details {
-		include, size = "XRefs,MediaInfo,ReleaseInfo", 150
+		include, size = "XRefs,MediaInfo,ReleaseInfo", detailPageSize
 	}
+	path := fmt.Sprintf("/api/v3/File?pageSize=%d&page=%d&include=%s", size, page, include)
+	data, err := readPage[indexedFile](c, opts.ctx, path)
+	if err != nil {
+		return nil, 0, err
+	}
+	files := make([]shokoFile, 0, len(data.List))
+	for _, f := range data.List {
+		record := f.shokoFile
+		record.quality = f.details(!details)
+		files = append(files, record)
+	}
+	return files, data.Total, nil
+}
+
+func (c *Client) readFiles(opts readOptions, details bool) ([]shokoFile, error) {
 	var files []shokoFile
+	expected := -1
 	for page := 1; ; page++ {
-		var data listResult[indexedFile]
-		path := fmt.Sprintf("/api/v3/File?pageSize=%d&page=%d&include=%s", size, page, include)
-		if err := c.request("GET", path, nil, &data); err != nil {
+		batch, total, err := c.filePage(opts, details, page)
+		if err != nil {
 			return nil, err
 		}
-		for _, f := range data.List {
-			record := f.shokoFile
-			record.quality = f.details(!details)
-			files = append(files, record)
+		if expected >= 0 && expected != total || len(files)+len(batch) > total {
+			return nil, errInventoryChanged
 		}
-		if len(files) >= data.Total {
+		expected = total
+		files = append(files, batch...)
+		opts.update("Reading release details", len(files), total)
+		if len(files) >= total {
 			return files, nil
 		}
-		if len(data.List) == 0 {
+		if len(batch) == 0 {
 			return nil, fmt.Errorf("incomplete Shoko file list")
 		}
 	}
+}
+
+var errInventoryChanged = errors.New("Shoko files changed during inspection. Refresh to try again.")
+
+// A light inventory gives us a hint about which detail pages to request.
+// Page order is never evidence of identity. Join by ID and revision only.
+// If Shoko paginates differently or records have moved, rebuild from a full
+// inventory instead of mixing details from two versions.
+func (c *Client) seriesQuality(opts readOptions, inv fileInventory, rows []FileReview) error {
+	if inv.pages == nil {
+		return nil
+	}
+	needed := map[int]bool{}
+	for _, row := range rows {
+		if row.Quality != nil && row.ID > 0 {
+			needed[row.ID] = true
+		}
+	}
+	if len(needed) == 0 {
+		return nil
+	}
+	details := map[int]shokoFile{}
+	for i := range inv.files {
+		f := &inv.files[i]
+		if !needed[f.ID] {
+			continue
+		}
+		page := i/detailPageSize + 1
+		batch, err := inv.pages.get(opts.ctx, page, false, true, func(bool) ([]shokoFile, error) {
+			data, total, err := c.filePage(opts, true, page)
+			if err == nil && total != len(inv.files) {
+				return nil, errInventoryChanged
+			}
+			return data, err
+		})
+		if errors.Is(err, unsupported) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, item := range batch {
+			if needed[item.ID] {
+				details[item.ID] = item
+				delete(needed, item.ID)
+			}
+		}
+		if _, ok := details[f.ID]; !ok {
+			return errInventoryChanged
+		}
+		if len(needed) == 0 {
+			break
+		}
+	}
+	for i, row := range rows {
+		if row.Quality == nil || row.ID <= 0 {
+			continue
+		}
+		f, ok := details[row.ID]
+		if !ok || f.revision(c.baseURL) != row.Revision {
+			return errInventoryChanged
+		}
+		rows[i].Quality = &f.quality
+	}
+	return nil
 }

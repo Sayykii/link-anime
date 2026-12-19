@@ -80,8 +80,10 @@ func main() {
 	// Initialize integration clients from DB settings (first) or env vars (fallback).
 	// This ensures credentials saved via the Settings UI survive container restarts.
 	server.ReinitClients()
+	stopOperations := server.StartOperations()
 	stopBackups := server.StartBackups()
 	defer stopBackups()
+	defer stopOperations()
 
 	// Helper to prefer DB settings over config defaults
 	settingOr := func(key, fallback string) string {
@@ -116,6 +118,8 @@ func main() {
 	dlMonitor.Background = server.Maintenance.RLocker()
 	autoLinker := &rss.AutoLinker{
 		BeforeBatch: server.BeforeBatch,
+		BeforeLink:  server.BeforeAutoLink,
+		OnLinked:    server.Linked,
 		Hub:         hub,
 		Notifier:    server.Notifier.Load,
 		DownloadDir: func() string { return settingOr("download_dir", cfg.DownloadDir) },
@@ -125,6 +129,7 @@ func main() {
 	}
 	poller.Link = autoLinker.Link
 	dlMonitor.OnSnapshot = poller.Reconcile
+	dlMonitor.OnComplete = server.Completed
 	poller.Start()
 	defer poller.Stop()
 	dlMonitor.Start()

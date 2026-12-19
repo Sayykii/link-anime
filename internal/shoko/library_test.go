@@ -1,6 +1,7 @@
 package shoko
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -162,7 +163,7 @@ func TestVerifySeasonDisagreement(t *testing.T) {
 		{Status: "recognized", Path: "/A/S02/02.mkv", FilenameSeason: &n, Matches: []Reference{{Series: 1, Episode: 101}}},
 		{Status: "recognized", Path: "/A/S02/03.mkv", FilenameSeason: &n, SeasonConfirmed: true, Matches: []Reference{{Series: 1, Episode: 102}}},
 	}
-	if err := New(srv.URL, "key").verifyEpisodes(rows); err != nil || !rows[0].SeasonConfirmed || rows[1].SeasonConfirmed || rows[2].SeasonConfirmed {
+	if err := New(srv.URL, "key").verifyMatches(readOptions{ctx: context.Background(), refresh: true}, rows); err != nil || !rows[0].SeasonConfirmed || rows[1].SeasonConfirmed || rows[2].SeasonConfirmed {
 		t.Fatal(rows, err)
 	}
 }

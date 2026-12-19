@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLibraryStore } from '@/stores/library'
 import { computed, onMounted, ref } from 'vue'
 import { Loader2, ShieldCheck, Undo2 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
@@ -11,6 +12,7 @@ import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFoo
 const props = defineProps<{ batchId: string; selectedIds?: number[] }>()
 const emit = defineEmits<{ close: []; complete: [paths: string[]] }>()
 const api = useApi()
+const library = useLibraryStore()
 const files = ref<HistoryFile[]>([])
 const selected = ref(new Set<number>())
 const loading = ref(true)
@@ -39,6 +41,7 @@ async function undo() {
   busy.value = true
   try {
     const result = await api.undoBatch(props.batchId, [...selected.value])
+    library.expire()
     if (result.skipped || result.failed) {
       toast.warning(`Removed ${result.linked} · Skipped ${result.skipped} · Failed ${result.failed}`, {
         description: 'Some files changed or could not be removed. Review them in History.',

@@ -125,24 +125,35 @@ func validateBackup(name string, b Manifest) (Settings, error) {
 	return s, nil
 }
 
-func (m *Manager) Verify(id string) error {
+func (m *Manager) Verify(id string) error { return m.VerifyWithProgress(id, nil) }
+func (m *Manager) VerifyWithProgress(id string, publish Progress) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if id == "" {
-		_, err := inspect(database.DB, database.SchemaVersion)
+		publish.report("Checking tables and schema", 0, 2)
+		_, err := inspectWithProgress(database.DB, database.SchemaVersion, publish)
+		if err == nil {
+			publish.report("Integrity check passed", 2, 2)
+		}
 		return err
 	}
+	publish.report("Reading backup archive", 0, 3)
 	f, err := m.open(id)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	publish.report("Verifying archive checksum", 1, 3)
 	b, name, err := decoded(f, id)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(name)
+	publish.report("Checking backup database", 2, 3)
 	_, err = validateBackup(name, b.Manifest)
+	if err == nil {
+		publish.report("Backup verified", 3, 3)
+	}
 	return err
 }
 
@@ -275,7 +286,7 @@ func (m *Manager) Apply(token string) (Event, error) {
 	if p.config != nil {
 		reason = "Before configuration import"
 	}
-	safety, err := m.snapshot("rollback", reason, m.Version, database.SchemaVersion)
+	safety, err := m.snapshot("rollback", reason, m.Version, database.SchemaVersion, nil)
 	if err != nil {
 		return ev, fmt.Errorf("%w: %w", ErrRollbackBackup, err)
 	}

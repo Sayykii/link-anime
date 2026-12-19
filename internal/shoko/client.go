@@ -2,6 +2,7 @@ package shoko
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,19 +16,12 @@ import (
 
 // Client is a Shoko Server API client.
 type Client struct {
-	baseURL       string
-	apiKey        string
-	client        *http.Client
-	actionMu      sync.Mutex
-	importID      string
-	catalogMu     sync.Mutex
-	catalog       []SeriesSummary
-	catalogUntil  time.Time
-	foldersMu     sync.Mutex
-	files         []shokoFile
-	filesDetailed bool
-	folders       SeriesFolderMap
-	foldersUntil  time.Time
+	baseURL  string
+	apiKey   string
+	client   *http.Client
+	actionMu sync.Mutex
+	importID string
+	cache    cache
 }
 
 // New creates a new Shoko client.
@@ -35,8 +29,15 @@ func New(baseURL, apiKey string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		apiKey:  apiKey,
-		client:  &http.Client{Timeout: 30 * time.Second},
+		client:  &http.Client{Timeout: 15 * time.Second},
 	}
+}
+
+// ForVerification shares the HTTP connection pool but starts with no
+// cached results or in-flight reads. A manual decision must be checked
+// against evidence requested after the user submitted it.
+func (c *Client) ForVerification() *Client {
+	return &Client{baseURL: c.baseURL, apiKey: c.apiKey, client: c.client}
 }
 
 func (c *Client) ServerURL() string { return c.baseURL }
@@ -48,6 +49,9 @@ func (c *Client) IsConfigured() bool {
 
 // doRequest executes an authenticated HTTP request.
 func (c *Client) doRequest(method, path string, body interface{}) (*http.Response, error) {
+	return c.doContext(context.Background(), method, path, body)
+}
+func (c *Client) doContext(ctx context.Context, method, path string, body any) (*http.Response, error) {
 	var reqBody io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -57,7 +61,7 @@ func (c *Client) doRequest(method, path string, body interface{}) (*http.Respons
 		reqBody = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequest(method, c.baseURL+path, reqBody)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reqBody)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +130,7 @@ func (c *Client) ImportNewFiles() error {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return fmt.Errorf("Shoko import failed (status %d): %s", resp.StatusCode, body)
 	}
+	c.Invalidate()
 	return nil
 }
 
@@ -147,6 +152,7 @@ func (c *Client) ScanManagedFolder(folderID int) error {
 		return fmt.Errorf("shoko scan failed (status %d): %s", resp.StatusCode, string(body))
 	}
 
+	c.Invalidate()
 	return nil
 }
 
@@ -203,6 +209,12 @@ func (c *Client) GetManagedFolders() ([]ManagedFolder, error) {
 	}
 
 	return folders, nil
+}
+
+// Probe tests current library access without requiring import permissions.
+func (c *Client) Probe(ctx context.Context) error {
+	_, err := readPage[json.RawMessage](c, ctx, "/api/v3/Series?page=1&pageSize=1")
+	return err
 }
 
 // TestConnection checks version, library access and import permission without running an import.

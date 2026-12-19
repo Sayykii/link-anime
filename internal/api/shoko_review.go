@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,7 +34,7 @@ func (s *Server) handleGaps(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	gaps, err := c.Gaps()
+	gaps, err := c.GapsContext(r.Context(), r.URL.Query().Get("refresh") == "true")
 	if err != nil {
 		jsonError(w, err.Error(), 502)
 		return
@@ -41,7 +43,7 @@ func (s *Server) handleGaps(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) review(c *shoko.Client, refresh bool) ([]shoko.FileReview, error) {
-	return s.fileReviews(c, refresh, false)
+	return s.matchFiles(context.Background(), c, refresh, false, 0)
 }
 
 func (s *Server) handleInspection(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +51,16 @@ func (s *Server) handleInspection(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	list, err := s.fileReviews(c, r.URL.Query().Get("refresh") == "true", true)
+	var series int
+	if raw := r.URL.Query().Get("series"); raw != "" {
+		id, err := strconv.Atoi(raw)
+		if err != nil || id < 1 {
+			jsonError(w, "Choose a series.", 400)
+			return
+		}
+		series = id
+	}
+	list, err := s.matchFiles(r.Context(), c, r.URL.Query().Get("refresh") == "true", true, series)
 	if err != nil {
 		jsonError(w, err.Error(), 502)
 		return
@@ -57,7 +68,11 @@ func (s *Server) handleInspection(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, list)
 }
 
-func (s *Server) fileReviews(c *shoko.Client, refresh, inspect bool) ([]shoko.FileReview, error) {
+func (s *Server) matchFiles(ctx context.Context, c *shoko.Client, refresh, inspect bool, series int) ([]shoko.FileReview, error) {
+	var scope *shoko.SeriesScope
+	if series > 0 {
+		scope = &shoko.SeriesScope{ID: series}
+	}
 	roots := s.linkRoots()
 	overrides, err := database.FolderMatches(c.ServerURL())
 	if err != nil {
@@ -75,7 +90,7 @@ func (s *Server) fileReviews(c *shoko.Client, refresh, inspect bool) ([]shoko.Fi
 			return
 		}
 		folder, _, _ := strings.Cut(relative, string(os.PathSeparator))
-		l.Relative, l.Folder, l.Size = relative, filepath.Join(root, folder), -1
+		l.Relative, l.Folder = relative, filepath.Join(root, folder)
 		links = append(links, l)
 		seen[l.Path] = true
 	}
@@ -85,32 +100,12 @@ func (s *Server) fileReviews(c *shoko.Client, refresh, inspect bool) ([]shoko.Fi
 			root = roots.Movies
 		}
 		add(root, shoko.LocalLink{
-			Path: f.FilePath, Batch: f.BatchID, Recent: f.Recent, LinkID: f.ID,
+			Path: f.FilePath, Size: -1, Batch: f.BatchID, Recent: f.Recent, LinkID: f.ID,
 			Source: f.SourcePath, LinkStatus: f.Status, FilenameSeason: f.FilenameSeason,
 		})
 	}
-	// Compare unmanaged files by full library-relative path and byte size
-	// too. Never infer a download or give these files local repair rights.
-	if inspect {
-		for _, root := range []string{roots.Shows, roots.Movies} {
-			if root == "" {
-				continue
-			}
-			err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if d.Type().IsRegular() && scanner.IsVideo(d.Name()) && !strings.HasPrefix(d.Name(), ".") {
-					add(root, shoko.LocalLink{Path: path, LinkStatus: "untracked"})
-				}
-				return nil
-			})
-			if err != nil && !os.IsNotExist(err) {
-				return nil, err
-			}
-		}
-	}
-	// Only use a regular file inside the configured library as size evidence.
+	// Tracked links are always checked on disk. A manual verification or
+	// release decision rebuilds the unmanaged inventory from live files too.
 	for i, l := range links {
 		if !roots.LibraryPath(l.Path) {
 			continue
@@ -119,12 +114,41 @@ func (s *Server) fileReviews(c *shoko.Client, refresh, inspect bool) ([]shoko.Fi
 			links[i].Size = info.Size()
 		}
 	}
-	var rows []shoko.FileReview
 	if inspect {
-		rows, err = c.Inspection(links, overrides, refresh)
-	} else {
-		rows, err = c.Review(links, overrides, refresh)
+		for _, k := range []scanner.Kind{scanner.Shows, scanner.Movies} {
+			root := s.storageRoot(k)
+			if root == "" {
+				continue
+			}
+			idx := s.libraryIndex()
+			if err := idx.Check(k, root); err != nil {
+				return nil, fmt.Errorf("cannot verify %s storage: %w", k, err)
+			}
+			var v *scanner.Snapshot
+			if refresh {
+				v, err = idx.Verify(ctx, k, root)
+			} else {
+				v, err = idx.View(ctx, k, root)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("cannot verify %s storage", k)
+			}
+			if scope != nil {
+				scope.Paths = append(scope.Paths, v.Folders...)
+			}
+			paths := make([]string, 0, len(v.Files))
+			for path := range v.Files {
+				if !seen[path] && !strings.HasPrefix(filepath.Base(path), ".") {
+					paths = append(paths, path)
+				}
+			}
+			slices.Sort(paths)
+			for _, path := range paths {
+				add(root, shoko.LocalLink{Path: path, Size: v.Files[path], LinkStatus: "untracked"})
+			}
+		}
 	}
+	rows, err := c.MatchContext(ctx, links, overrides, refresh, inspect, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +157,9 @@ func (s *Server) fileReviews(c *shoko.Client, refresh, inspect bool) ([]shoko.Fi
 		return nil, err
 	}
 	applyChoices(rows, choices)
+	if scope != nil {
+		rows = slices.DeleteFunc(rows, func(row shoko.FileReview) bool { return !scope.Includes(row) })
+	}
 	return rows, nil
 }
 
@@ -141,7 +168,7 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	list, err := s.review(c, r.URL.Query().Get("refresh") == "true")
+	list, err := s.matchFiles(r.Context(), c, r.URL.Query().Get("refresh") == "true", false, 0)
 	if err != nil {
 		jsonError(w, err.Error(), 502)
 		return
@@ -264,6 +291,7 @@ func (s *Server) checkImport(c *shoko.Client, last bool) importCheck {
 	default:
 		return retry("Shoko is still processing files (" + state.State + "). Check again after the scan finishes.")
 	}
+	c.Invalidate()
 	list, err := s.review(c, true)
 	if err != nil {
 		return retry(err.Error())

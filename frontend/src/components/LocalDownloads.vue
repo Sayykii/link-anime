@@ -9,6 +9,7 @@ import { useWebSocket } from '@/composables/useWebSocket'
 import { useLibraryStore } from '@/stores/library'
 import { groupDownloads, linkStatus, needsLink } from '@/lib/downloads'
 import { formatSize } from '@/lib/utils'
+import type { Task } from '@/lib/system'
 import type { DownloadItem } from '@/lib/types'
 import { usePersistedRef } from '@/composables/usePersistedRef'
 
@@ -21,6 +22,7 @@ const downloads = ref<DownloadItem[]>([])
 const linkedSources = ref<Awaited<ReturnType<typeof api.getLinkedSources>>>({})
 const loading = ref(true)
 const error = ref(false)
+const stale = ref(false)
 const selected = ref(new Set<string>())
 const sort = usePersistedRef('downloads:localSort', 'name-asc')
 const type = ref('all')
@@ -60,17 +62,20 @@ function destination(item: DownloadItem) {
 }
 
 function link(names: string[]) {
+  if (stale.value || error.value) return
   library.pendingSources = names
   router.push('/link')
 }
 
 let revision = 0
-async function refresh() {
+async function refresh(force = false) {
   const current = ++revision
   loading.value = true
   try {
-    const [items, links] = await Promise.all([api.getDownloads(), api.getLinkedSources().catch(() => ({}))])
+    const [snapshot, links] = await Promise.all([api.downloadSnapshot(force), api.getLinkedSources().catch(() => ({}))])
     if (current !== revision) return
+    const items = snapshot.data
+    stale.value = snapshot.stale.length > 0
     downloads.value = items
     linkedSources.value = links
     selected.value = new Set(items.filter(d => selected.value.has(d.name)).map(d => d.name))
@@ -88,9 +93,12 @@ function clearFilters() {
 }
 
 const { on } = useWebSocket()
-on('download_complete', refresh)
-on('autolink_complete', refresh)
-onMounted(refresh)
+for (const event of ['download_complete', 'autolink_complete', 'resync']) on(event, () => refresh())
+on('tasks_changed', data => {
+  const task = data as Task
+  if (['scan', 'rescan'].includes(task.kind) && ['completed', 'failed'].includes(task.status)) refresh()
+})
+onMounted(() => refresh())
 </script>
 
 <template>
@@ -115,16 +123,19 @@ onMounted(refresh)
         <option value="videos-desc">Most videos</option>
         <option value="videos-asc">Fewest videos</option>
       </select>
-      <Button class="ml-auto" size="sm" variant="outline" :disabled="loading" @click="refresh">
+      <Button class="ml-auto" size="sm" variant="outline" :disabled="loading" @click="refresh(true)">
         <RefreshCw :class="{ 'animate-spin': loading }" />Refresh
       </Button>
     </div>
 
-    <p v-if="error" role="alert" class="text-sm text-destructive">Couldn’t read the download directory. Check Settings and refresh.</p>
-    <p v-else-if="loading && !downloads.length" role="status">Reading downloads…</p>
-    <EmptyState v-else-if="!downloads.length" :icon="FolderOpen" heading="No downloads yet" description="Completed downloads will appear here." />
-    <EmptyState v-else-if="!visible.length" :icon="Search" heading="No matching downloads" action-label="Clear filters" @action="clearFilters" />
-    <div v-else class="rounded-xl border bg-card">
+    <p v-if="error || stale" role="alert" class="rounded-lg border border-amber-500/40 p-3 text-sm">
+      Download storage is unavailable. {{ downloads.length ? 'Showing the last scan in read-only mode.' : '' }}
+      <RouterLink to="/system" class="underline">Check storage</RouterLink>
+    </p>
+    <p v-if="loading && !downloads.length" role="status">Reading downloads…</p>
+    <EmptyState v-else-if="!downloads.length && !error && !stale" :icon="FolderOpen" heading="No downloads yet" description="Completed downloads will appear here." />
+    <EmptyState v-else-if="!visible.length && downloads.length" :icon="Search" heading="No matching downloads" action-label="Clear filters" @action="clearFilters" />
+    <fieldset v-else-if="downloads.length" :disabled="stale || error" class="min-w-0 rounded-xl border bg-card">
       <label class="flex items-center gap-3 rounded-t-xl bg-muted/50 px-4 py-3 text-sm">
         <input type="checkbox" class="size-4 accent-primary" :checked="allSelected"
           :indeterminate="!allSelected && selectable.some(d => selected.has(d.name))"
@@ -168,8 +179,8 @@ onMounted(refresh)
           </Button>
         </div>
       </div>
-    </div>
-    <div v-if="selected.size" class="sticky bottom-2 z-10 flex items-center justify-between gap-2 rounded-lg border border-primary/40 bg-card p-3 shadow-lg">
+    </fieldset>
+    <div v-if="selected.size && !stale && !error" class="sticky bottom-2 z-10 flex items-center justify-between gap-2 rounded-lg border border-primary/40 bg-card p-3 shadow-lg">
       <Button variant="ghost" size="sm" @click="selected.clear()"><X /> Clear</Button>
       <Button @click="link([...selected])"><Link /> Link {{ selected.size }} selected</Button>
     </div>

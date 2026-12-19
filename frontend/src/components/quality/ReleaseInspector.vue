@@ -51,7 +51,7 @@ async function choose(keep: number | null) {
   error.value = ''
   try {
     await api.chooseRelease({ series: props.entry.series, episode: props.entry.ref.episode, files: versions.value.map(v => v.file.id), keep })
-    await library.inspect()
+    await library.reinspect()
     toast.success(keep == null ? 'Choice cleared' : keep ? 'Preferred release saved. All files retained.' : 'Keeping all releases')
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Could not save your choice.'
@@ -65,7 +65,7 @@ async function unlink() {
     await api.unlinkRelease(props.entry.series, props.entry.ref.episode, preferred.value.file, remove.value.file)
     toast.success('Library link removed. The download remains. Shoko may still show the release until its next scan.')
     emit('close')
-    await Promise.all([library.fetchLocal(), library.inspect()])
+    await Promise.all([library.fetchLocal(), library.reinspect()])
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Could not verify both hardlinks.'
   } finally { busy.value = false }

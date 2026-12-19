@@ -41,7 +41,7 @@ func (s *Server) handleQualityProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		server = c.ServerURL()
 		if profile != nil {
-			titles, err := c.Catalog(false)
+			titles, err := c.ForVerification().CatalogContext(r.Context(), true)
 			if err != nil {
 				jsonError(w, err.Error(), 502)
 				return
@@ -50,6 +50,10 @@ func (s *Server) handleQualityProfile(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, "Series no longer exists in Shoko", 409)
 				return
 			}
+		}
+		if c != s.Shoko.Load() {
+			jsonError(w, "Shoko changed. Refresh first.", 409)
+			return
 		}
 	}
 	if err := database.SaveQualityProfile(server, series, profile); err != nil {
@@ -126,7 +130,7 @@ func (s *Server) handleReleaseChoice(w http.ResponseWriter, r *http.Request) {
 	}
 	s.qualityMu.Lock()
 	defer s.qualityMu.Unlock()
-	rows, err := s.fileReviews(c, false, true)
+	rows, err := s.matchFiles(r.Context(), c.ForVerification(), true, true, 0)
 	if err != nil {
 		jsonError(w, err.Error(), 502)
 		return
@@ -182,7 +186,7 @@ func (s *Server) handleReleaseUnlink(w http.ResponseWriter, r *http.Request) {
 	}
 	s.qualityMu.Lock()
 	defer s.qualityMu.Unlock()
-	rows, err := s.fileReviews(c, true, true)
+	rows, err := s.matchFiles(r.Context(), c.ForVerification(), true, true, 0)
 	if err != nil {
 		jsonError(w, err.Error(), 502)
 		return
@@ -193,13 +197,14 @@ func (s *Server) handleReleaseUnlink(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "The choice, assignment or link changed. Refresh before removing a link.", 409)
 		return
 	}
-	if !s.protect(w, "Before unlinking an alternate release") {
+	if !s.protectChange(w, "Before unlinking an alternate release", keep.Path, remove.Path) {
 		return
 	}
 	if err := s.linkRoots().UndoAlternate(keep, remove); err != nil {
 		jsonError(w, err.Error(), 409)
 		return
 	}
+	s.changedPaths(remove.Path, remove.Source)
 	database.Record("link", fmt.Sprintf("alternate/%d", remove.ID), "Alternate release unlinked", remove.Path, "/history", false)
 	jsonOK(w, true)
 }

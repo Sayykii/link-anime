@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"link-anime/internal/auth"
+
 	"link-anime/internal/database"
+	"link-anime/internal/linker"
 	"link-anime/internal/recovery"
 	"link-anime/internal/rss"
+	"link-anime/internal/scanner"
 )
 
 // Never replace state while another operation is linking files, submitting
@@ -29,16 +31,9 @@ func (s *Server) maintenanceGuard(next http.Handler) http.Handler {
 }
 
 func (s *Server) recoveryRoutes(r chi.Router) {
+	r.Use(sessionOnly)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "private, no-store")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			// A userscript API key should not grant access to connection secrets.
-			cookie, err := r.Cookie("link-anime-session")
-			if err != nil || !auth.ValidateSession(cookie.Value) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-				jsonError(w, "Sign in to manage backups.", 403)
-				return
-			}
 			if s.Recovery == nil {
 				jsonError(w, "Backups are unavailable.", 503)
 				return
@@ -73,15 +68,15 @@ func (s *Server) handleBackups(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleManualBackup(w http.ResponseWriter, _ *http.Request) {
-	s.Maintenance.Lock()
-	defer s.Maintenance.Unlock()
-	b, err := s.Recovery.Create("manual", "Manual backup")
+	p, finish := s.Tasks.Observe("backup")
+	b, err := s.manualBackup(recovery.Progress(p))
 	if err != nil {
-		s.backupFailed("Manual backup", err)
-		jsonError(w, "Could not create a verified backup. Check free space and permissions.", 500)
+		failure := errors.New("Could not create a verified backup. Check free space and permissions.")
+		finish("", failure)
+		jsonError(w, failure.Error(), 500)
 		return
 	}
-	database.Record("recovery", "backup", "Manual backup verified", b.Version, "/backups", false)
+	finish("Backup saved and verified.", nil)
 	jsonOK(w, b)
 }
 
@@ -155,10 +150,18 @@ func backupError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
-	if err := s.Recovery.Verify(chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	kind := "integrity"
+	if id != "" {
+		kind = "verify"
+	}
+	progress, finish := s.Tasks.Observe(kind)
+	if err := s.Recovery.VerifyWithProgress(id, recovery.Progress(progress)); err != nil {
+		finish("", errors.New("Integrity check failed. See Backups."))
 		backupError(w, err)
 		return
 	}
+	finish("Integrity check passed.", nil)
 	jsonOK(w, true)
 }
 
@@ -266,6 +269,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	s.importCheck = importCheck{}
 	s.importMu.Unlock()
 	s.ReinitClients()
+	s.wakeIndex()
 	database.Record("recovery", "hold", "RSS paused after recovery", "Review the restored rules before resuming automation.", "/backups", true)
 	s.startRecoveryCheck(ev.ID)
 	jsonOK(w, ev)
@@ -316,7 +320,13 @@ func (s *Server) startRecoveryCheck(id int64) {
 			database.DB.Exec("UPDATE recovery_events SET status='warning',detail='Superseded by another recovery' WHERE id=?", id)
 			return
 		}
-		health, err := s.linkRoots().CheckHealth()
+		progress, finish := s.Tasks.Observe("recovery")
+		progress("Checking library links", 0, 2)
+		var health linker.Health
+		err := s.rootsReady(scanner.Shows, scanner.Movies, scanner.Downloads)
+		if err == nil {
+			health, err = s.linkRoots().CheckHealth()
+		}
 		warnings := err != nil || len(health.Issues) > 0
 		findings := "library findings"
 		if len(health.Issues) == 1 {
@@ -324,10 +334,13 @@ func (s *Server) startRecoveryCheck(id int64) {
 		}
 		detail := fmt.Sprintf("%d tracked links checked · %d %s", health.Checked, len(health.Issues), findings)
 		if err != nil {
-			detail = "Could not check the library"
+			detail = "Could not check the library. Review storage in System health."
 		}
+		progress("Checking Shoko matches", 1, 2)
 		client := s.Shoko.Load()
-		if client == nil || !client.IsConfigured() {
+		if err != nil {
+			detail += " · Shoko check skipped"
+		} else if client == nil || !client.IsConfigured() {
 			detail += " · Shoko not configured"
 		} else if rows, err := s.review(client, true); err != nil {
 			warnings = true
@@ -344,6 +357,8 @@ func (s *Server) startRecoveryCheck(id int64) {
 		if _, err := database.DB.Exec("UPDATE recovery_events SET status=?,detail=? WHERE id=?", status, detail, id); err != nil {
 			log.Printf("record recovery check: %v", err)
 		}
+		progress("Checks finished", 2, 2)
+		finish(detail, nil)
 		database.Record("recovery", "review", "Recovery checks completed", detail, "/backups", warnings)
 	}()
 }

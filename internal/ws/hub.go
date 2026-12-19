@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -17,8 +18,9 @@ var upgrader = websocket.Upgrader{
 
 // Hub manages WebSocket connections and broadcasts.
 type Hub struct {
-	clients map[*Client]bool
-	mu      sync.RWMutex
+	heartbeat time.Duration
+	clients   map[*Client]bool
+	mu        sync.RWMutex
 }
 
 // Client wraps a single WebSocket connection.
@@ -31,7 +33,8 @@ type Client struct {
 // NewHub creates a new WebSocket hub.
 func NewHub() *Hub {
 	return &Hub{
-		clients: make(map[*Client]bool),
+		clients:   make(map[*Client]bool),
+		heartbeat: 20 * time.Second,
 	}
 }
 
@@ -108,6 +111,9 @@ func (c *Client) readPump() {
 		c.hub.removeClient(c)
 	}()
 
+	c.conn.SetReadLimit(4096)
+	c.conn.SetReadDeadline(time.Now().Add(55 * time.Second))
+	c.conn.SetPongHandler(func(string) error { return c.conn.SetReadDeadline(time.Now().Add(55 * time.Second)) })
 	for {
 		_, _, err := c.conn.ReadMessage()
 		if err != nil {
@@ -121,9 +127,27 @@ func (c *Client) readPump() {
 func (c *Client) writePump() {
 	defer c.conn.Close()
 
-	for msg := range c.send {
-		if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-			break
+	heartbeat := time.NewTicker(c.hub.heartbeat)
+	defer heartbeat.Stop()
+	for {
+		var data []byte
+		select {
+		case msg, ok := <-c.send:
+			if !ok {
+				return
+			}
+			data = msg
+		case <-heartbeat.C:
+			// A protocol ping keeps the server aware of dead peers. Browsers
+			// cannot observe those frames, so send an idle heartbeat as well.
+			if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(8*time.Second)); err != nil {
+				return
+			}
+			data = []byte(`{"type":"heartbeat"}`)
+		}
+		c.conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
+		if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+			return
 		}
 	}
 }

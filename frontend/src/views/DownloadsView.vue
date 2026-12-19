@@ -99,6 +99,9 @@ const torrentStatusFilter = usePersistedRef('downloads:torrentStatus', 'all')
 // Torrent delete state
 const deleteDialogOpen = ref(false)
 const deleteTarget = ref<TorrentStatus | null>(null)
+watch(() => transfers.status, status => {
+  if (status !== 'ready') deleteDialogOpen.value = false
+})
 const deleteWithFiles = ref(false)
 const deleting = ref(false)
 
@@ -233,7 +236,7 @@ function promptDelete(torrent: TorrentStatus, withFiles: boolean) {
 }
 
 async function confirmDelete() {
-  if (!deleteTarget.value) return
+  if (!deleteTarget.value || transfers.status !== 'ready') return
   deleting.value = true
   try {
     await api.deleteQbitTorrent(deleteTarget.value.hash, deleteWithFiles.value)
@@ -357,7 +360,13 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
           description="Add your server in Settings to monitor downloads and add torrents."
           action-label="Open Settings" @action="router.push('/settings')" />
         <div v-else-if="transfers.status === 'offline'" class="space-y-3 rounded-lg border p-5">
-          <p role="alert">Couldn’t load torrents. Check the server and credentials.</p>
+          <p role="alert">qBittorrent is unavailable. Reconnecting…</p>
+          <p v-if="transfers.lastUpdate" class="text-sm text-muted-foreground">Last checked {{ new Date(transfers.lastUpdate).toLocaleTimeString() }}. Controls are paused.</p>
+          <ul v-if="torrents.length" aria-label="Last known progress" class="max-h-64 divide-y overflow-auto text-sm opacity-75">
+            <li v-for="t in torrents" :key="t.hash" class="flex gap-3 py-2">
+              <span class="min-w-0 flex-1 truncate">{{ t.name }}</span><span class="tabular-nums">{{ Math.round(t.progress * 100) }}%</span>
+            </li>
+          </ul>
           <Button :disabled="loadingTorrents" @click="transfers.refresh">Retry</Button>
           <Button variant="ghost" @click="router.push('/settings')">Open Settings</Button>
         </div>
@@ -376,7 +385,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                 </Badge>
               </CardTitle>
               <CardDescription>
-                {{ wsActive ? 'Auto-updating every 5 seconds' : 'Torrents from qBittorrent' }}
+                {{ wsActive ? 'Auto-updating every 5 seconds' : transfers.lastUpdate ? 'Last checked ' + new Date(transfers.lastUpdate).toLocaleTimeString() : 'Waiting for an update…' }}
               </CardDescription>
             </div>
             <Button variant="outline" size="sm" @click="transfers.refresh" class="gap-2">

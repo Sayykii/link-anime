@@ -23,6 +23,8 @@ import {
   Wrench,
   History,
   DatabaseBackup,
+  ListChecks,
+  HeartPulse,
   Settings,
   Tv,
   Film,
@@ -44,6 +46,8 @@ const navigationItems = [
   { name: 'Activity', path: '/activity', icon: Activity },
   { name: 'Repair center', path: '/repairs', icon: Wrench },
   { name: 'History', path: '/history', icon: History },
+  { name: 'Tasks', path: '/tasks', icon: ListChecks },
+  { name: 'System health', path: '/system', icon: HeartPulse },
   { name: 'Backups', path: '/backups', icon: DatabaseBackup },
   { name: 'Settings', path: '/settings', icon: Settings },
 ]

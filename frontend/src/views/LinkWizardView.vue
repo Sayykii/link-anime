@@ -138,6 +138,8 @@ async function link(reviewed: LinkBatch) {
   } catch (e) {
     failure.value = e instanceof Error ? e.message.charAt(0).toUpperCase() + e.message.slice(1) : 'Linking was interrupted. Check History and review the files again.'
     step.value = 'review'
+  } finally {
+    library.expire()
   }
 }
 

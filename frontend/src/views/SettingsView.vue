@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { useLibraryStore } from '@/stores/library'
 import { useTransfers } from '@/stores/transfers'
 import { useApi } from '@/composables/useApi'
 import type { Settings } from '@/lib/types'
@@ -13,6 +14,7 @@ import { Save, TestTube, KeyRound, Loader2, Copy, RefreshCw, Trash2, Puzzle, Dat
 
 const api = useApi()
 const transfers = useTransfers()
+const library = useLibraryStore()
 const settings = ref<Settings>({
   qbitUrl: '',
   qbitUser: '',
@@ -57,6 +59,7 @@ async function saveSettings() {
   saving.value = true
   try {
     await api.updateSettings(settings.value)
+    library.reset()
     transfers.refresh()
     toast.success('Settings saved')
   } catch (e: unknown) {

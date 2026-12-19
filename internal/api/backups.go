@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"link-anime/internal/database"
+	"link-anime/internal/recovery"
 )
 
 func (s *Server) backupFailed(operation string, err error) {
@@ -26,7 +27,9 @@ func (s *Server) safety(reason string) error {
 	if s.Recovery == nil {
 		return nil
 	}
-	if b, err := s.Recovery.Create("safety", reason); err != nil {
+	progress, finish := s.Tasks.Observe("safety")
+	if b, err := s.Recovery.CreateWithProgress("safety", reason, recovery.Progress(progress)); err != nil {
+		finish("", errors.New("Check the safety backup in Backups."))
 		if b.ID != "" {
 			// A verified snapshot is already durable. A failure to remove
 			// older copies should not stop the protected action.
@@ -36,6 +39,7 @@ func (s *Server) safety(reason string) error {
 		s.backupFailed(reason, err)
 		return errors.New("operation stopped because a safety backup could not be completed. Check Backups")
 	}
+	finish("Safety backup verified.", nil)
 	return nil
 }
 
@@ -55,7 +59,15 @@ func (s *Server) scheduledBackup() {
 	}
 	s.Maintenance.Lock()
 	defer s.Maintenance.Unlock()
-	b, err := s.Recovery.RunDue()
+	progress, finish := s.Tasks.Observe("scheduled")
+	b, err := s.Recovery.RunDueWithProgress(recovery.Progress(progress))
+	if err != nil {
+		finish("", errors.New("Check the scheduled backup in Backups."))
+	} else if b != nil {
+		finish("Scheduled backup verified.", nil)
+	} else {
+		finish("Schedule changed. No backup due.", nil)
+	}
 	if err != nil && b != nil {
 		s.backupFailed("Scheduled backup cleanup", err)
 	} else if err != nil {

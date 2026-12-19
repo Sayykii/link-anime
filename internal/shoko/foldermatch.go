@@ -1,11 +1,12 @@
 package shoko
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"link-anime/internal/scanner"
 )
@@ -51,53 +52,69 @@ func addMatch(index map[string]int, key string, id int) {
 }
 
 func (c *Client) BuildFolderMap(refresh bool) (SeriesFolderMap, error) {
-	folders, _, err := c.fileIndex(refresh, false)
-	return folders, err
+	return c.FoldersContext(context.Background(), refresh)
+}
+func (c *Client) FoldersContext(ctx context.Context, refresh bool) (SeriesFolderMap, error) {
+	inv, err := c.inventory(readOptions{ctx: ctx, refresh: refresh}, false)
+	return inv.folders, err
 }
 
 func (c *Client) fileIndex(refresh, details bool) (SeriesFolderMap, []shokoFile, error) {
-	c.foldersMu.Lock()
-	defer c.foldersMu.Unlock()
-	if !refresh && (!details || c.filesDetailed) && time.Now().Before(c.foldersUntil) {
-		return c.folders, c.files, nil
-	}
-	all, err := c.readFiles(details)
-	if err != nil && details {
-		// Optional media data must never block file review on older servers.
-		all, err = c.readFiles(false)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	result := make(SeriesFolderMap)
-	for _, file := range all {
-		for _, location := range file.Locations {
-			relative := strings.TrimLeft(strings.ReplaceAll(location.RelativePath, "\\", "/"), "/")
-			parts := strings.Split(relative, "/")
-			if len(parts) < 2 {
-				continue
+	inv, err := c.inventory(readOptions{ctx: context.Background(), refresh: refresh}, details)
+	return inv.folders, inv.files, err
+}
+func (c *Client) inventory(opts readOptions, details bool) (fileInventory, error) {
+	return c.cache.files.get(opts.ctx, 0, opts.refresh, details, func(rich bool) (fileInventory, error) {
+		all, err := c.readFiles(opts, rich)
+		if rich && errors.Is(err, unsupported) {
+			all, err = c.readFiles(opts, false)
+		}
+		if err != nil {
+			return fileInventory{}, err
+		}
+		result := make(SeriesFolderMap)
+		v := fileInventory{folders: result, files: all, byID: make(map[int]int, len(all)), byPath: make(map[string][]int)}
+		for i := range all {
+			file := &all[i]
+			if file.ID > 0 {
+				if _, exists := v.byID[file.ID]; exists {
+					return fileInventory{}, fmt.Errorf("Shoko returned duplicate file IDs. Refresh to try again.")
+				}
+				v.byID[file.ID] = i
 			}
-			folder := parts[len(parts)-2]
-			season := ""
-			if len(parts) >= 3 && scanner.LibrarySeasonNumber(folder) >= 0 {
-				folder = parts[len(parts)-3]
-				season = folder + "/" + parts[len(parts)-2]
-			}
-			for _, xref := range file.SeriesIDs {
-				if id := xref.SeriesID.ID; id != nil && *id > 0 {
-					addMatch(result, folder, *id)
-					if season != "" {
-						addMatch(result, season, *id)
+			for _, location := range file.Locations {
+				// Index suffixes once for managed folders above the library root.
+				path := normalizePath(location.RelativePath)
+				for strings.Contains(path, "/") {
+					v.byPath[path] = append(v.byPath[path], i)
+					_, path, _ = strings.Cut(path, "/")
+				}
+				relative := strings.TrimLeft(strings.ReplaceAll(location.RelativePath, "\\", "/"), "/")
+				parts := strings.Split(relative, "/")
+				if len(parts) < 2 {
+					continue
+				}
+				folder := parts[len(parts)-2]
+				season := ""
+				if len(parts) >= 3 && scanner.LibrarySeasonNumber(folder) >= 0 {
+					folder = parts[len(parts)-3]
+					season = folder + "/" + parts[len(parts)-2]
+				}
+				for _, xref := range file.SeriesIDs {
+					if id := xref.SeriesID.ID; id != nil && *id > 0 {
+						addMatch(result, folder, *id)
+						if season != "" {
+							addMatch(result, season, *id)
+						}
 					}
 				}
 			}
 		}
-	}
-	c.filesDetailed = details
-	c.files = all
-	c.folders = result
-	c.foldersUntil = time.Now().Add(2 * time.Minute)
-	return result, all, nil
+		if !rich {
+			v.pages = &memo[int, []shokoFile]{}
+		}
+		return v, nil
+	})
 }
 
 // SeriesSummary is the browse index. Keep full descriptions, image collections
@@ -143,30 +160,44 @@ func summarize(series *ShokoSeries) SeriesSummary {
 
 // Catalog follows every page. Never cache a partial response as the entire library.
 func (c *Client) Catalog(refresh bool) ([]SeriesSummary, error) {
-	c.catalogMu.Lock()
-	defer c.catalogMu.Unlock()
-	if !refresh && time.Now().Before(c.catalogUntil) {
-		return c.catalog, nil
-	}
-	result := []SeriesSummary{}
-	for page := 1; ; page++ {
-		list, total, err := c.GetSeries(page, 100)
-		if err != nil {
-			return nil, err
+	return c.CatalogContext(context.Background(), refresh)
+}
+func (c *Client) CatalogContext(ctx context.Context, refresh bool) ([]SeriesSummary, error) {
+	return c.catalog(readOptions{ctx: ctx, refresh: refresh})
+}
+func (c *Client) PreviousCatalog() ([]SeriesSummary, bool) { return c.cache.catalog.previous(0) }
+func (c *Client) catalog(opts readOptions) ([]SeriesSummary, error) {
+	return c.cache.catalog.get(opts.ctx, 0, opts.refresh, false, func(bool) ([]SeriesSummary, error) {
+		result := []SeriesSummary{}
+		seen := map[int]bool{}
+		expected := -1
+		for page := 1; ; page++ {
+			list, total, err := c.getSeries(opts.ctx, page, 100)
+			if err != nil {
+				return nil, err
+			}
+			if expected >= 0 && expected != total || len(result)+len(list) > total {
+				return nil, fmt.Errorf("Shoko catalog changed during refresh")
+			}
+			expected = total
+			for i := range list {
+				id := list[i].IDs.ID
+				if id <= 0 || seen[id] {
+					return nil, fmt.Errorf("invalid Shoko series list")
+				}
+				seen[id] = true
+				result = append(result, summarize(&list[i]))
+			}
+			opts.update("Reading series", len(result), total)
+			if len(result) >= total {
+				break
+			}
+			if len(list) == 0 {
+				return nil, fmt.Errorf("incomplete Shoko series list")
+			}
 		}
-		for i := range list {
-			result = append(result, summarize(&list[i]))
-		}
-		if len(result) >= total {
-			break
-		}
-		if len(list) == 0 {
-			return nil, fmt.Errorf("incomplete Shoko series list")
-		}
-	}
-	c.catalog = result
-	c.catalogUntil = time.Now().Add(2 * time.Minute)
-	return result, nil
+		return result, nil
+	})
 }
 
 // GetPreferredPoster returns the UID of the preferred poster for a series,

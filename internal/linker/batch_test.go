@@ -371,3 +371,36 @@ func TestLegacyMigration(t *testing.T) {
 		database.Close()
 	}
 }
+
+func TestPreviewAndSafetyCopyCannotCrossMounts(t *testing.T) {
+	r := testLibrary(t)
+	video(t, r.Downloads, "Rain/01.mkv")
+	video(t, r.Downloads, "Rain/02.mkv")
+	items := []models.LinkRequest{{Name: "Rain", Source: "Rain", Type: "series", Season: 1}}
+	old := Preview(items, r.Downloads, r.Shows, r.Movies)
+	if err := os.Rename(r.Shows, r.Shows+"-first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(r.Shows, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Execute(items, old.Revision, r.Downloads, r.Shows, r.Movies, nil); !errors.Is(err, ErrChanged) {
+		t.Fatal("approved a different destination volume", err)
+	}
+	fresh := Preview(items, r.Downloads, r.Shows, r.Movies)
+	_, err := ExecuteProtected(items, fresh.Revision, r.Downloads, r.Shows, r.Movies, nil, func() error {
+		return os.Rename(r.Shows, r.Shows+"-disconnected")
+	})
+	if !errors.Is(err, ErrChanged) {
+		t.Fatal("did not abort after lost mount", err)
+	}
+	if _, err := os.Stat(r.Shows); !os.IsNotExist(err) {
+		t.Fatal("recreated mount root", err)
+	}
+	if err := (createdDirs{}).ensure(r.Shows, filepath.Join(r.Shows, "Rain")); err == nil {
+		t.Fatal("created path above library")
+	}
+	if _, err := os.Stat(r.Shows); !os.IsNotExist(err) {
+		t.Fatal("recreated after missing root", err)
+	}
+}

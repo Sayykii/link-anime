@@ -11,12 +11,33 @@ import { Toaster } from '@/components/ui/sonner'
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from '@/components/ui/sheet'
 import { Button } from '@/components/ui/button'
 import { toast } from 'vue-sonner'
-import { Menu } from 'lucide-vue-next'
+import { useTasks } from '@/stores/tasks'
+import type { Task } from '@/lib/system'
+import { Menu, ListChecks, WifiOff } from 'lucide-vue-next'
 
 const auth = useAuthStore()
 const transfers = useTransfers()
 const library = useLibraryStore()
 const socket = useWebSocket()
+const tasks = useTasks()
+const router = useRouter()
+const route = useRoute()
+const { reconnecting } = socket
+function refreshShelf() {
+  // Do not tear down an open file dialog or a quality comparison.
+  // Active views refresh themselves, other views recheck on the next visit.
+  if (route.name === 'library') library.load(false, true)
+  else library.expire()
+}
+socket.on('resync', refreshShelf)
+socket.on('tasks_changed', data => {
+  const task = data as Task
+  if (task.status !== 'completed' && task.status !== 'failed') return
+  if (task.kind === 'sync' || task.kind === 'rescan' || task.kind === 'scan') {
+    refreshShelf()
+  }
+})
+socket.on('autolink_complete', refreshShelf)
 socket.on('shoko_import', data => {
   if ((data as { queued: boolean }).queued) {
     toast.success('Shoko import queued', { id: 'shoko-import' })
@@ -28,6 +49,7 @@ socket.on('shoko_import', data => {
   }
 })
 socket.on('shoko_verified', data => {
+  refreshShelf()
   const result = data as { failed: boolean; message: string }
   const notify = result.failed ? toast.warning : toast.success
   notify(result.failed ? 'Review Shoko matches' : 'Shoko matches verified', {
@@ -39,13 +61,14 @@ socket.on('shoko_verified', data => {
 watch(() => auth.authenticated, signedIn => {
   if (signedIn) {
     socket.connect()
+    tasks.connect()
     transfers.refresh()
   } else {
     transfers.stop()
+    tasks.stop()
+    library.reset()
   }
 }, { immediate: true })
-const router = useRouter()
-const route = useRoute()
 const commandOpen = ref(false)
 const mobileOpen = ref(false)
 
@@ -69,6 +92,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   document.removeEventListener('keydown', handleKeydown)
+  tasks.stop()
+  transfers.stop()
 })
 
 watch(() => auth.authenticated, (isAuth) => {
@@ -85,7 +110,6 @@ watch(() => auth.checking, (isChecking) => {
 
 // Close mobile drawer and scroll to top on navigation
 watch(() => route.path, () => {
-  if (route.name !== 'series-detail' && route.name !== 'library') library.browse = undefined
   mobileOpen.value = false
   const main = document.querySelector('main')
   if (main) main.scrollTo({ top: 0 })
@@ -105,13 +129,13 @@ watch(() => route.path, () => {
     </router-view>
   </div>
 
-  <div v-else class="flex h-screen overflow-hidden">
+  <div v-else class="flex h-dvh overflow-hidden">
     <!-- Desktop sidebar: hidden on mobile -->
     <div class="hidden md:block">
       <AppSidebar @open-command="commandOpen = true" />
     </div>
 
-    <main class="flex-1 overflow-auto">
+    <main class="min-w-0 flex-1 overflow-auto">
       <!-- Mobile header bar -->
       <div class="sticky top-0 z-20 flex items-center gap-3 border-b bg-background/80 backdrop-blur-sm p-3 md:hidden">
         <Sheet v-model:open="mobileOpen">
@@ -120,14 +144,20 @@ watch(() => route.path, () => {
               <Menu class="h-5 w-5" />
             </Button>
           </SheetTrigger>
-          <SheetContent side="left" class="w-56 p-0">
+          <SheetContent side="left" class="w-64 max-w-[85vw] bg-sidebar p-0 text-sidebar-foreground [&>button]:top-2 [&>button]:right-2 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center">
             <SheetTitle class="sr-only">Navigation</SheetTitle>
-            <AppSidebar @open-command="commandOpen = true; mobileOpen = false" />
+            <AppSidebar @navigate="mobileOpen = false" @open-command="commandOpen = true; mobileOpen = false" />
           </SheetContent>
         </Sheet>
         <span class="font-display text-lg tracking-wider uppercase">link-anime</span>
+        <RouterLink v-if="tasks.active.length" to="/tasks" class="ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 text-xs font-medium text-primary">
+          <ListChecks class="size-4" /> {{ tasks.active.length }} {{ tasks.active.length === 1 ? 'task' : 'tasks' }}
+        </RouterLink>
       </div>
 
+      <div v-if="reconnecting" role="status" class="flex items-center gap-2 border-b bg-amber-500/10 px-4 py-2 text-sm sm:px-6">
+        <WifiOff class="size-4 shrink-0" /> Reconnecting to live updates. Data may be out of date.
+      </div>
       <div class="p-4 sm:p-6">
         <router-view v-slot="{ Component }">
           <Transition name="page" mode="out-in">

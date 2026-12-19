@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLibraryStore } from '@/stores/library'
 import { computed, ref } from 'vue'
 import { ArrowDown, Loader2 } from 'lucide-vue-next'
 import { useApi } from '@/composables/useApi'
@@ -11,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 const props = defineProps<{ selection: RepairSelection }>()
 const emit = defineEmits<{ close: []; saved: [plan: RepairPlan] }>()
 const api = useApi()
+const library = useLibraryStore()
 const file = 'file' in props.selection ? props.selection.file : undefined
 const record = 'record' in props.selection ? props.selection.record : undefined
 const action = 'action' in props.selection ? props.selection.action : props.selection.record.action
@@ -53,8 +55,11 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
-    if (plan.value) emit('saved', await api.applyRepair({ ...input(), revision: plan.value.revision }))
-    else plan.value = await api.previewRepair(input())
+    if (plan.value) {
+      const result = await api.applyRepair({ ...input(), revision: plan.value.revision })
+      library.expire()
+      emit('saved', result)
+    } else plan.value = await api.previewRepair(input())
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Could not verify this repair. Scan again.'
     plan.value = undefined

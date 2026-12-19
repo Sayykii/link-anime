@@ -8,19 +8,10 @@ import (
 )
 
 func (s *Server) handleGetDownloads(w http.ResponseWriter, r *http.Request) {
-	downloadDir := s.getDownloadDir()
-	items, err := scanner.ScanDownloads(downloadDir)
-	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
-		return
+	v := s.readIndex(w, r, scanner.Downloads)
+	if v != nil {
+		jsonOK(w, v.Downloads)
 	}
-
-	if items == nil {
-		jsonOK(w, []interface{}{})
-		return
-	}
-
-	jsonOK(w, items)
 }
 
 func (s *Server) handleParseRelease(w http.ResponseWriter, r *http.Request) {

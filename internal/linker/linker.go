@@ -2,7 +2,10 @@ package linker
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"hash/fnv"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,78 +31,139 @@ func getFileSafety(path string) models.FileSafetyInfo {
 	return info
 }
 
-// UnlinkPreview checks what would happen if we unlinked the given directory.
-// Returns safety info for each file without removing anything.
-func UnlinkPreview(targetDir string) (*models.UnlinkPreview, error) {
+type removal struct {
+	name string
+	info os.FileInfo
+	safe bool
+}
+
+// Open one directory for the whole operation, including the final checks.
+// WalkDir does not follow symlinks. A partial walk is never a valid preview.
+func openUnlink(dir string) (*os.Root, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, ErrChanged
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if current, err := root.Lstat("."); err != nil || !os.SameFile(info, current) {
+		root.Close()
+		return nil, ErrChanged
+	}
+	return root, nil
+}
+
+func inspectUnlink(root *os.Root) (*models.UnlinkPreview, []removal, error) {
 	preview := &models.UnlinkPreview{}
-
-	err := filepath.Walk(targetDir, func(path string, info os.FileInfo, err error) error {
+	var files []removal
+	seen := make(map[string]uint64)
+	hash := fnv.New128a()
+	enc := json.NewEncoder(hash)
+	err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if name != "." && (d.IsDir() || !scanner.IsVideo(d.Name())) {
 			return nil
 		}
-		if info.IsDir() || !scanner.IsVideo(info.Name()) {
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		key := identity(info)
+		if name == "." {
+			return enc.Encode([]string{root.Name(), key})
+		}
+		if !info.Mode().IsRegular() {
 			return nil
 		}
-
-		safety := getFileSafety(path)
+		count := info.Sys().(*syscall.Stat_t).Nlink
+		// Two paths in this selection can be the only names for one inode.
+		// Reserve the last one for explicit last-copy confirmation.
+		seen[key]++
+		safety := models.FileSafetyInfo{Path: filepath.Join(root.Name(), name), Nlink: count, Safe: count > seen[key]}
 		if safety.Safe {
 			preview.SafeFiles = append(preview.SafeFiles, safety)
 		} else {
 			preview.UnsafeFiles = append(preview.UnsafeFiles, safety)
 		}
-		preview.TotalFiles++
-		return nil
+		files = append(files, removal{name, info, safety.Safe})
+		return enc.Encode([]any{name, key, info.Size(), info.ModTime().UnixNano(), count})
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
-	return preview, nil
+	preview.TotalFiles = len(files)
+	preview.Revision = fmt.Sprintf("%x", hash.Sum(nil))
+	return preview, files, nil
 }
 
-// Unlink removes hardlinks from the library side.
-// If force is false, files with nlink=1 (only copy) are skipped.
-func Unlink(targetDir string, force bool) (*models.LinkResult, error) {
-	operations.Lock()
-	defer operations.Unlock()
-	result := &models.LinkResult{DestDir: targetDir}
-
-	err := filepath.Walk(targetDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if info.IsDir() || !scanner.IsVideo(info.Name()) {
-			return nil
-		}
-
-		// Check hardlink safety
-		if !force {
-			safety := getFileSafety(path)
-			if !safety.Safe {
-				result.Skipped++
-				return nil
-			}
-		}
-
-		if err := os.Remove(path); err != nil {
-			result.Failed++
-		} else {
-			result.Linked++ // reusing Linked as "removed" count
-			if database.DB != nil {
-				if _, err := database.DB.Exec("UPDATE linked_files SET undone=1 WHERE file_path=? AND undone=0", path); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
+func UnlinkPreview(dir string) (*models.UnlinkPreview, error) {
+	root, err := openUnlink(dir)
 	if err != nil {
 		return nil, err
 	}
+	defer root.Close()
+	preview, _, err := inspectUnlink(root)
+	return preview, err
+}
 
-	// Clean up empty directories
-	cleanEmptyDirs(targetDir)
+// UnlinkReviewed binds last-copy approval to the exact live selection.
+// Older safe-only clients may omit the revision and still get all live checks.
+func UnlinkReviewed(dir string, force bool, revision string) (*models.LinkResult, error) {
+	operations.Lock()
+	defer operations.Unlock()
 
+	root, err := openUnlink(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	preview, files, err := inspectUnlink(root)
+	if err != nil {
+		return nil, err
+	}
+	if (force || revision != "") && preview.Revision != revision {
+		return nil, ErrChanged
+	}
+	result := &models.LinkResult{DestDir: dir}
+	for _, file := range files {
+		if !file.safe && !force {
+			result.Skipped++
+			continue
+		}
+		current, err := root.Lstat(file.name)
+		if err != nil || !current.Mode().IsRegular() || !os.SameFile(file.info, current) ||
+			current.Size() != file.info.Size() || !current.ModTime().Equal(file.info.ModTime()) ||
+			file.safe && current.Sys().(*syscall.Stat_t).Nlink < 2 {
+			result.Skipped++
+			continue
+		}
+		if err := root.Remove(file.name); err != nil {
+			result.Failed++
+			continue
+		}
+		path := filepath.Join(dir, file.name)
+		result.Linked++
+		result.Files = append(result.Files, path)
+		if database.DB != nil {
+			if _, err := database.DB.Exec("UPDATE linked_files SET undone=1 WHERE file_path=? AND undone=0", path); err != nil {
+				return result, err
+			}
+		}
+	}
+	if result.Linked > 0 {
+		if info, err := root.Lstat("."); err == nil {
+			if live, err := os.Lstat(dir); err == nil && os.SameFile(info, live) {
+				cleanEmptyDirs(dir)
+			}
+		}
+	}
 	return result, nil
 }
 

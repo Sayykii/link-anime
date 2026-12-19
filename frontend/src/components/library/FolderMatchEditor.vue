@@ -35,8 +35,7 @@ async function save() {
     await api.saveFolderMatch(props.path, choice.value.id)
     close()
     toast.success('Match updated in link-anime')
-    if (library.inspected) await library.updateFiles()
-    else await library.fetchMatches()
+    await library.folderChanged()
   } catch (e) {
     toast.error(e instanceof Error ? e.message : 'Couldn’t save the match')
   } finally { saving.value = false }

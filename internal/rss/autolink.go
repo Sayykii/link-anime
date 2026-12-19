@@ -20,6 +20,8 @@ type AutoLinker struct {
 	MoviesDir   func() string
 	ShokoScan   func() // trigger shoko to import new files
 	BeforeBatch func() error
+	BeforeLink  func(models.LinkRequest) error
+	OnLinked    func(models.LinkRequest)
 }
 
 // Link a verified completed torrent using its actual content name.
@@ -38,9 +40,17 @@ func (a *AutoLinker) Link(rule models.RSSRule, source string) error {
 		Season: rule.Season,
 	}
 
+	if a.BeforeLink != nil {
+		if err := a.BeforeLink(req); err != nil {
+			return err
+		}
+	}
 	result, err := linker.LinkProtected(req, root, a.MediaDir(), a.MoviesDir(), a.Hub, a.BeforeBatch)
 	if err != nil {
 		return err
+	}
+	if result.Linked > 0 && a.OnLinked != nil {
+		a.OnLinked(req)
 	}
 	if result.Failed > 0 {
 		return fmt.Errorf("could not link %d files, review destinations", result.Failed)

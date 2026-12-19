@@ -1,14 +1,15 @@
 package shoko
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"link-anime/internal/scanner"
 )
@@ -67,8 +68,8 @@ func (f shokoFile) revision(server string) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-func (f shokoFile) review(server string, names map[int]string) FileReview {
-	row := FileReview{ID: f.ID, Size: f.Size, Revision: f.revision(server), Matches: []Reference{}, Locations: len(f.Locations), Status: "unrecognized"}
+func (f *shokoFile) review(names map[int]string) FileReview {
+	row := FileReview{ID: f.ID, Size: f.Size, Matches: []Reference{}, Locations: len(f.Locations), Status: "unrecognized"}
 	for _, xref := range f.SeriesIDs {
 		if xref.SeriesID.ID == nil {
 			continue
@@ -90,20 +91,52 @@ func (f shokoFile) review(server string, names map[int]string) FileReview {
 }
 
 func (c *Client) Review(links []LocalLink, overrides map[string]int, refresh bool) ([]FileReview, error) {
-	return c.matchFiles(links, overrides, refresh, false)
+	return c.MatchContext(context.Background(), links, overrides, refresh, false, nil)
 }
 
 // Inspection also includes Shoko releases outside link-anime history.
 func (c *Client) Inspection(links []LocalLink, overrides map[string]int, refresh bool) ([]FileReview, error) {
-	return c.matchFiles(links, overrides, refresh, true)
+	return c.MatchContext(context.Background(), links, overrides, refresh, true, nil)
 }
 
-func (c *Client) matchFiles(links []LocalLink, overrides map[string]int, refresh, all bool) ([]FileReview, error) {
-	folders, files, err := c.fileIndex(refresh, all)
+// SeriesScope narrows a browse inspection. Never use a partial inspection
+// to authorize a change to the library.
+type SeriesScope struct {
+	ID      int
+	Paths   []string
+	folders map[string]FolderMapping
+}
+
+func (s *SeriesScope) Includes(row FileReview) bool {
+	if row.ExpectedID == s.ID || slices.ContainsFunc(row.Matches, func(ref Reference) bool { return ref.Series == s.ID }) {
+		return true
+	}
+	for path := filepath.Dir(row.Path); path != "." && path != "/"; path = filepath.Dir(path) {
+		if m, ok := s.folders[path]; ok {
+			return m.ShokoID == s.ID
+		}
+	}
+	return false
+}
+
+func (c *Client) MatchContext(ctx context.Context, links []LocalLink, overrides map[string]int, refresh, all bool, scope *SeriesScope) ([]FileReview, error) {
+	opts := readOptions{ctx: ctx, refresh: refresh}
+	rows, err := c.match(opts, links, overrides, all, scope, all && scope == nil)
+	if errors.Is(err, errInventoryChanged) {
+		// A changed sort order must never attach another release's details.
+		opts.refresh = true
+		return c.match(opts, links, overrides, all, scope, true)
+	}
+	return rows, err
+}
+
+func (c *Client) match(opts readOptions, links []LocalLink, overrides map[string]int, all bool, scope *SeriesScope, rich bool) ([]FileReview, error) {
+	inv, err := c.inventory(opts, rich)
+	folders, files := inv.folders, inv.files
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := c.Catalog(refresh)
+	catalog, err := c.catalog(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -114,17 +147,6 @@ func (c *Client) matchFiles(links []LocalLink, overrides map[string]int, refresh
 		for _, title := range []string{s.Name, s.Title} {
 			if title != "" {
 				addMatch(titles, strings.ToLower(title), s.ID)
-			}
-		}
-	}
-	index := map[string][]int{}
-	for i, f := range files {
-		for _, loc := range f.Locations {
-			path := normalizePath(loc.RelativePath)
-			// Include suffixes for managed folders above the library root.
-			for strings.Contains(path, "/") {
-				index[path] = append(index[path], i)
-				_, path, _ = strings.Cut(path, "/")
 			}
 		}
 	}
@@ -158,7 +180,7 @@ func (c *Client) matchFiles(links []LocalLink, overrides map[string]int, refresh
 			row.Status = "missing-local"
 		} else {
 			candidates := map[int]bool{}
-			for _, i := range index[normalizePath(l.Relative)] {
+			for _, i := range inv.byPath[normalizePath(l.Relative)] {
 				seen[files[i].ID] = true
 				row.Status = "size-mismatch"
 				if files[i].Size == l.Size {
@@ -170,11 +192,7 @@ func (c *Client) matchFiles(links []LocalLink, overrides map[string]int, refresh
 			}
 			if len(candidates) == 1 {
 				for i := range candidates {
-					f := files[i]
-					row = f.review(c.baseURL, names)
-					if all {
-						row.Quality = &f.quality
-					}
+					row = files[i].review(names)
 					row.Path = l.Path
 					row.Batch = l.Batch
 					if expected > 0 && row.Status == "recognized" {
@@ -203,18 +221,44 @@ func (c *Client) matchFiles(links []LocalLink, overrides map[string]int, refresh
 	// Compare all releases, including separate Shoko imports. Only surface
 	// external files if they need identification or share an episode.
 	tracked := len(rows)
-	for _, f := range files {
+	for i := range files {
+		f := &files[i]
 		if seen[f.ID] || len(f.Locations) == 0 || f.IsIgnored {
 			continue
 		}
-		row := f.review(c.baseURL, names)
-		if all {
-			row.Quality = &f.quality
-		}
+		row := f.review(names)
 		row.Path = f.Locations[0].RelativePath
 		rows = append(rows, row)
 	}
-	if err := c.verifyEpisodes(rows); err != nil {
+	if scope != nil {
+		scope.folders = MatchFolders(scope.Paths, catalog, folders, overrides)
+		// Keep all peers through duplicate verification and release choice
+		// checks for a file with links to more than one series.
+		mixed := slices.ContainsFunc(rows, func(row FileReview) bool {
+			return scope.Includes(row) && slices.ContainsFunc(row.Matches, func(ref Reference) bool { return ref.Series != scope.ID })
+		})
+		if !mixed {
+			opts.series = scope.ID
+			rows = slices.DeleteFunc(rows, func(row FileReview) bool { return !scope.Includes(row) })
+		}
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.ID <= 0 || scope != nil && opts.series == 0 && !scope.Includes(*row) {
+			continue
+		}
+		file := &inv.files[inv.byID[row.ID]]
+		row.Revision = file.revision(c.baseURL)
+		if all {
+			row.Quality = &file.quality
+		}
+	}
+	if scope != nil {
+		if err := c.seriesQuality(opts, inv, rows); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.verifyMatches(opts, rows); err != nil {
 		return nil, err
 	}
 	if all {
@@ -236,26 +280,74 @@ func (row FileReview) NeedsReview() bool {
 type localEpisode struct {
 	IDs   ShokoEpIDs
 	TMDB  *EpisodePlacements
-	AniDB *struct {
-		Number int `json:"EpisodeNumber"`
-		Title  string
-		Type   string
-	}
+	AniDB *episodeLabel
+}
+type episodeLabel struct {
+	Number int `json:"EpisodeNumber"`
+	Title  string
+	Type   string
 }
 
-func (c *Client) localEpisodes(sources string) (map[int]localEpisode, error) {
+func (c *Client) focusedEpisodes(opts readOptions) (map[int]localEpisode, error) {
+	if !opts.refresh {
+		if cached, ok := c.cache.episodes.existing(0, true); ok {
+			return cached, nil
+		}
+	}
+	episodes, err := c.SeriesEpisodesContext(opts.ctx, opts.series, true, true, opts.refresh)
+	if err != nil {
+		return nil, err
+	}
+	local := make(map[int]localEpisode, len(episodes))
+	for _, ep := range episodes {
+		if ep.Size <= 0 {
+			continue
+		}
+		row := localEpisode{IDs: ep.IDs, TMDB: ep.TMDB}
+		if ep.AniDB != nil {
+			row.AniDB = &episodeLabel{ep.AniDB.Number, ep.AniDB.Title, ep.AniDB.Type}
+		}
+		local[ep.IDs.ID] = row
+	}
+	return local, nil
+}
+
+func (c *Client) episodeIndex(opts readOptions, placements bool) (map[int]localEpisode, error) {
+	if opts.series > 0 {
+		return c.focusedEpisodes(opts)
+	}
+	return c.cache.episodes.get(opts.ctx, 0, opts.refresh, placements, func(rich bool) (map[int]localEpisode, error) {
+		if rich {
+			episodes, err := c.localEpisodes(opts, "AniDB,TMDB")
+			if !errors.Is(err, unsupported) {
+				return episodes, err
+			}
+		}
+		return c.localEpisodes(opts, "AniDB")
+	})
+}
+func (c *Client) localEpisodes(opts readOptions, sources string) (map[int]localEpisode, error) {
 	episodes := map[int]localEpisode{}
 	read := 0
+	expected := -1
 	for page := 1; ; page++ {
-		var data listResult[localEpisode]
 		path := fmt.Sprintf("/api/v3/Episode?includeMissing=False&includeUnaired=True&includeDataFrom=%s&pageSize=500&page=%d", sources, page)
-		if err := c.request("GET", path, nil, &data); err != nil {
+		data, err := readPage[localEpisode](c, opts.ctx, path)
+		if err != nil {
 			return nil, fmt.Errorf("could not verify Shoko episodes: %w", err)
 		}
+		if expected >= 0 && expected != data.Total || read+len(data.List) > data.Total {
+			return nil, fmt.Errorf("Shoko episode list changed during refresh")
+		}
+		expected = data.Total
 		for _, ep := range data.List {
+			if _, ok := episodes[ep.IDs.ID]; ok || ep.IDs.ID <= 0 {
+				return nil, fmt.Errorf("invalid Shoko episode list")
+			}
 			episodes[ep.IDs.ID] = ep
 		}
 		read += len(data.List)
+		opts.update("Verifying episodes", read, data.Total)
 		if read >= data.Total {
 			break
 		}
@@ -268,7 +360,7 @@ func (c *Client) localEpisodes(sources string) (map[int]localEpisode, error) {
 
 // Compare against the local episode index once per review, never once per
 // library file. AniDB numbers can be absolute across multiple season folders.
-func (c *Client) verifyEpisodes(rows []FileReview) error {
+func (c *Client) verifyMatches(opts readOptions, rows []FileReview) error {
 	type key struct{ series, episode int }
 	byEpisode := map[key]map[int]bool{}
 	for i, row := range rows {
@@ -286,19 +378,14 @@ func (c *Client) verifyEpisodes(rows []FileReview) error {
 	if len(byEpisode) == 0 {
 		return nil
 	}
-	sources := "AniDB"
+	placements := false
 	for _, row := range rows {
 		if row.Quality != nil || row.FilenameSeason != nil && row.Status == "recognized" && !row.SeasonConfirmed {
-			sources += ",TMDB"
+			placements = true
 			break
 		}
 	}
-	episodes, err := c.localEpisodes(sources)
-	if err != nil && sources != "AniDB" {
-		// Season placements are optional. A server without TMDB support
-		// can still verify the exact episode IDs and AniDB numbers.
-		episodes, err = c.localEpisodes("AniDB")
-	}
+	episodes, err := c.episodeIndex(opts, placements)
 	if err != nil {
 		return err
 	}
@@ -409,12 +496,4 @@ func (c *Client) Correct(input Correction) error {
 		c.Invalidate()
 	}
 	return err
-}
-func (c *Client) Invalidate() {
-	c.foldersMu.Lock()
-	c.foldersUntil = time.Time{}
-	c.foldersMu.Unlock()
-	c.catalogMu.Lock()
-	c.catalogUntil = time.Time{}
-	c.catalogMu.Unlock()
 }

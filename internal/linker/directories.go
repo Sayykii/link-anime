@@ -21,8 +21,10 @@ func (dirs createdDirs) ensure(root, dest string) error {
 	if info, err := os.Stat(dest); err == nil && info.IsDir() {
 		return nil
 	}
-	if err := os.MkdirAll(root, 0755); err != nil {
-		return err
+	// The root is managed by the host. Create only child folders, so
+	// a disconnected mount cannot silently become an ordinary directory.
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return ErrChanged
 	}
 	relative, err := filepath.Rel(root, dest)
 	if err != nil {

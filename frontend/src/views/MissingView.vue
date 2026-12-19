@@ -6,6 +6,7 @@ import { useApi } from '@/composables/useApi'
 import { episodeState, episodeSearch, indexTransfers, placement, seasonCode, transferLabel } from '@/lib/episodes'
 import { titleMatches, unidentified } from '@/lib/collection'
 import { useTransfers } from '@/stores/transfers'
+import { useWebSocket } from '@/composables/useWebSocket'
 import { useLibraryStore } from '@/stores/library'
 import type { Gap, SeriesSummary, ShokoReview } from '@/lib/types'
 import LibraryFile from '@/components/library/LibraryFile.vue'
@@ -29,7 +30,7 @@ const query = computed(() => search.value.toLowerCase().trim())
 const seriesId = ref(Number(route.query.series) || 0)
 const limit = ref(60)
 const chosen = ref<ShokoReview>()
-const findTorrent = computed(() => indexTransfers(transfers.torrents))
+const findTorrent = computed(() => indexTransfers(transfers.status === 'ready' ? transfers.torrents : []))
 const byId = computed(() => new Map(catalog.value.map(s => [s.id, s])))
 const filtered = computed(() => gaps.value.filter(e => {
   if (seriesId.value && e.series !== seriesId.value) return false
@@ -70,14 +71,14 @@ const failure = computed(() => filesTab.value ? library.inspectionError : error.
 const count = computed(() => filesTab.value ? files.value.length : list.value.length)
 watch([tab, search, seriesId], () => { limit.value = 60 })
 watch(filesTab, active => {
-  if (active && !library.inspecting && !library.inspected) library.inspect()
+  if (active && !library.inspecting) library.inspect()
 }, { immediate: true })
 
 async function load(refresh = false) {
   loading.value = true
   error.value = ''
   try {
-    const [episodes, shows] = await Promise.all([api.gaps(), api.catalog(refresh)])
+    const [episodes, shows] = await Promise.all([api.gaps(refresh), api.catalog(refresh)])
     gaps.value = episodes
     catalog.value = shows
   } catch (e) {
@@ -90,6 +91,13 @@ function refresh() {
   load(true)
 }
 onMounted(() => load())
+function resync() {
+  if (!loading.value) load()
+  if (filesTab.value && !chosen.value && !library.inspecting) library.inspect()
+}
+const { on } = useWebSocket()
+on('resync', resync)
+on('shoko_verified', resync)
 </script>
 
 <template>

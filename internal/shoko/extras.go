@@ -1,6 +1,8 @@
 package shoko
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 )
@@ -26,6 +28,22 @@ type RelatedAnime struct {
 }
 
 func (c *Client) Extras(id int) SeriesExtras {
+	return c.ExtrasContext(context.Background(), id, false)
+}
+func (c *Client) ExtrasContext(ctx context.Context, id int, refresh bool) SeriesExtras {
+	result, err := c.cache.extras.get(ctx, id, refresh, false, func(bool) (SeriesExtras, error) {
+		v := c.readExtras(ctx, id)
+		if len(v.Unavailable) > 0 {
+			return v, errors.New("partial series extras")
+		}
+		return v, nil
+	})
+	if err != nil && result.Studios == nil {
+		result = SeriesExtras{Studios: []string{}, Related: []RelatedAnime{}, Unavailable: []string{"production details", "related titles"}}
+	}
+	return result
+}
+func (c *Client) readExtras(ctx context.Context, id int) SeriesExtras {
 	var overview struct {
 		Studios        []struct{ Name string }
 		SourceMaterial string
@@ -37,11 +55,11 @@ func (c *Client) Extras(id int) SeriesExtras {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		studiosErr = c.request("GET", fmt.Sprintf("/api/v3/WebUI/Series/%d", id), nil, &overview)
+		studiosErr = c.requestContext(ctx, "GET", fmt.Sprintf("/api/v3/WebUI/Series/%d", id), nil, &overview)
 	}()
 	go func() {
 		defer wg.Done()
-		relationsErr = c.request("GET", fmt.Sprintf("/api/v3/Series/%d/AniDB/Related", id), nil, &related)
+		relationsErr = c.requestContext(ctx, "GET", fmt.Sprintf("/api/v3/Series/%d/AniDB/Related", id), nil, &related)
 	}()
 	wg.Wait()
 	result := SeriesExtras{Studios: []string{}, Related: []RelatedAnime{}}

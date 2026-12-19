@@ -1,6 +1,7 @@
 package qbit
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,17 +46,22 @@ func New(baseURL, username, password string) *Client {
 func (c *Client) Login() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.loginLocked()
+	return c.loginLocked(context.Background())
 }
 
-func (c *Client) loginLocked() error {
+func (c *Client) loginLocked(ctx context.Context) error {
 	c.loggedIn = false
 	data := url.Values{
 		"username": {c.username},
 		"password": {c.password},
 	}
 
-	resp, err := c.client.PostForm(c.baseURL+"/api/v2/auth/login", data)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v2/auth/login", strings.NewReader(data.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := c.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("qbit login request: %w", err)
 	}
@@ -77,9 +83,47 @@ func (c *Client) ensureLoggedIn() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.loggedIn {
-		return c.loginLocked()
+		return c.loginLocked(context.Background())
 	}
 	return nil
+}
+
+// Probe checks authenticated API access without downloading the torrent list.
+func (c *Client) Probe(ctx context.Context) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		c.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			c.mu.Unlock()
+			return err
+		}
+		if !c.loggedIn || attempt != 0 {
+			if err := c.loginLocked(ctx); err != nil {
+				c.mu.Unlock()
+				return err
+			}
+		}
+		c.mu.Unlock()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v2/torrents/info?limit=1", nil)
+		if err != nil {
+			return err
+		}
+		resp, err := c.client.Do(req)
+		if err != nil {
+			return err
+		}
+		var data []json.RawMessage
+		if resp.StatusCode == http.StatusOK {
+			err = json.NewDecoder(resp.Body).Decode(&data)
+		}
+		resp.Body.Close()
+		if err == nil && data != nil {
+			return nil
+		}
+		if resp.StatusCode != http.StatusForbidden {
+			break
+		}
+	}
+	return errors.New("qBittorrent did not return a transfer list")
 }
 
 // ListTorrents returns torrents, optionally filtered by category.

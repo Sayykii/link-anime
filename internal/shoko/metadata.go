@@ -1,36 +1,26 @@
 package shoko
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 )
 
 // GetSeries returns a paginated list of series from Shoko.
 func (c *Client) GetSeries(page, pageSize int) ([]ShokoSeries, int, error) {
+	return c.getSeries(context.Background(), page, pageSize)
+}
+func (c *Client) getSeries(ctx context.Context, page, pageSize int) ([]ShokoSeries, int, error) {
 	if !c.IsConfigured() {
 		return nil, 0, fmt.Errorf("shoko not configured")
 	}
 
 	path := fmt.Sprintf("/api/v3/Series?page=%d&pageSize=%d&includeDataFrom=AniDB", page, pageSize)
-	resp, err := c.doRequest("GET", path, nil)
-	if err != nil {
-		return nil, 0, fmt.Errorf("shoko get series: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, 0, fmt.Errorf("shoko get series failed (status %d): %s", resp.StatusCode, string(body))
-	}
-
-	var result listResult[ShokoSeries]
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, 0, fmt.Errorf("shoko decode series: %w", err)
-	}
-
-	return result.List, result.Total, nil
+	result, err := readPage[ShokoSeries](c, ctx, path)
+	return result.List, result.Total, err
 }
 
 // SearchSeries searches for series by name.
@@ -63,16 +53,38 @@ func (c *Client) SearchSeries(query string) ([]ShokoSeries, error) {
 
 // GetSeriesDetails returns detailed info for a single series.
 func (c *Client) GetSeriesDetails(id int) (*ShokoSeries, error) {
-	if !c.IsConfigured() {
-		return nil, fmt.Errorf("shoko not configured")
+	return c.DetailsContext(context.Background(), id, false)
+}
+func (c *Client) PreviousDetails(id int) (*ShokoSeries, bool) { return c.cache.details.previous(id) }
+func (c *Client) DetailsContext(ctx context.Context, id int, refresh bool) (*ShokoSeries, error) {
+	if !c.IsConfigured() || id < 1 {
+		return nil, fmt.Errorf("choose a configured Shoko series")
 	}
-
-	var series ShokoSeries
-	path := fmt.Sprintf("/api/v3/Series/%d?includeDataFrom=AniDB,TMDB", id)
-	if err := c.request("GET", path, nil, &series); err != nil {
-		return nil, err
+	series, err := c.cache.details.get(ctx, id, refresh, false, func(bool) (*ShokoSeries, error) {
+		var series ShokoSeries
+		path := fmt.Sprintf("/api/v3/Series/%d?includeDataFrom=AniDB,TMDB", id)
+		if err := c.requestContext(ctx, "GET", path, nil, &series); err != nil {
+			return nil, err
+		}
+		if series.IDs.ID != id {
+			return nil, fmt.Errorf("Shoko returned an unexpected series")
+		}
+		return &series, nil
+	})
+	// Update this title in the browse index without extending the freshness
+	// of other titles or mutating a catalog in use by another request.
+	if refresh && err == nil {
+		m := &c.cache.catalog
+		m.mu.Lock()
+		if e := m.items[0]; e != nil && e.valid {
+			if i := slices.IndexFunc(e.value, func(s SeriesSummary) bool { return s.ID == id }); i >= 0 {
+				e.value = slices.Clone(e.value)
+				e.value[i] = summarize(series)
+			}
+		}
+		m.mu.Unlock()
 	}
-	return &series, nil
+	return series, err
 }
 
 // GetSeriesEpisodes keeps the regular-only behavior of older API clients.
@@ -81,28 +93,48 @@ func (c *Client) GetSeriesEpisodes(seriesID int, includeMissing bool) ([]ShokoEp
 }
 
 func (c *Client) SeriesEpisodes(id int, missing, allTypes bool) ([]ShokoEpisode, error) {
+	return c.SeriesEpisodesContext(context.Background(), id, missing, allTypes, false)
+}
+func (c *Client) PreviousSeriesEpisodes(id int, missing, allTypes bool) ([]ShokoEpisode, bool) {
+	return c.cache.seriesEpisodes.previous(seriesQuery{id, missing, allTypes})
+}
+func (c *Client) SeriesEpisodesContext(ctx context.Context, id int, missing, allTypes, refresh bool) ([]ShokoEpisode, error) {
 	if !c.IsConfigured() || id < 1 {
 		return nil, fmt.Errorf("choose a configured Shoko series")
 	}
-	filters := "&type=Episode"
-	if allTypes {
-		filters = ""
-	}
-	episodes := []ShokoEpisode{}
-	for page := 1; ; page++ {
-		var data listResult[ShokoEpisode]
-		path := fmt.Sprintf("/api/v3/Series/%d/Episode?pageSize=500&page=%d&includeMissing=%t&includeUnaired=%t&includeDataFrom=AniDB,TMDB%s", id, page, missing, missing, filters)
-		if err := c.request("GET", path, nil, &data); err != nil {
-			return nil, err
+	return c.cache.seriesEpisodes.get(ctx, seriesQuery{id, missing, allTypes}, refresh, false, func(bool) ([]ShokoEpisode, error) {
+		filters := "&type=Episode"
+		if allTypes {
+			filters = ""
 		}
-		episodes = append(episodes, data.List...)
-		if len(episodes) >= data.Total {
-			return episodes, nil
+		episodes := []ShokoEpisode{}
+		seen := map[int]bool{}
+		total := -1
+		for page := 1; ; page++ {
+			path := fmt.Sprintf("/api/v3/Series/%d/Episode?pageSize=500&page=%d&includeMissing=%t&includeUnaired=%t&includeDataFrom=AniDB,TMDB%s", id, page, missing, missing, filters)
+			data, err := readPage[ShokoEpisode](c, ctx, path)
+			if err != nil {
+				return nil, err
+			}
+			if total >= 0 && data.Total != total || len(episodes)+len(data.List) > data.Total {
+				return nil, fmt.Errorf("Shoko episode list changed during refresh")
+			}
+			total = data.Total
+			for _, ep := range data.List {
+				if ep.IDs.ID <= 0 || seen[ep.IDs.ID] || (ep.IDs.ParentSeries > 0 && ep.IDs.ParentSeries != id) {
+					return nil, fmt.Errorf("invalid Shoko series episode list")
+				}
+				seen[ep.IDs.ID] = true
+			}
+			episodes = append(episodes, data.List...)
+			if len(episodes) >= data.Total {
+				return episodes, nil
+			}
+			if len(data.List) == 0 {
+				return nil, fmt.Errorf("incomplete Shoko series episode list")
+			}
 		}
-		if len(data.List) == 0 {
-			return nil, fmt.Errorf("incomplete Shoko series episode list")
-		}
-	}
+	})
 }
 
 // GetDashboardStats returns collection statistics.

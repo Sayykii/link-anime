@@ -84,13 +84,8 @@ func (s *Server) handleShokoSeriesDetail(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	series, err := client.GetSeriesDetails(id)
-	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	jsonOK(w, series)
+	series, err := client.DetailsContext(r.Context(), id, r.URL.Query().Get("refresh") == "true")
+	browseResponse(w, r, series, err, func() (*shoko.ShokoSeries, bool) { return client.PreviousDetails(id) })
 }
 
 func (s *Server) handleShokoSeriesEpisodes(w http.ResponseWriter, r *http.Request) {
@@ -108,18 +103,9 @@ func (s *Server) handleShokoSeriesEpisodes(w http.ResponseWriter, r *http.Reques
 
 	includeMissing := r.URL.Query().Get("includeMissing") == "true"
 
-	episodes, err := client.SeriesEpisodes(id, includeMissing, r.URL.Query().Get("allTypes") == "true")
-	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	if episodes == nil {
-		jsonOK(w, []interface{}{})
-		return
-	}
-
-	jsonOK(w, episodes)
+	all := r.URL.Query().Get("allTypes") == "true"
+	episodes, err := client.SeriesEpisodesContext(r.Context(), id, includeMissing, all, r.URL.Query().Get("refresh") == "true")
+	browseResponse(w, r, episodes, err, func() ([]shoko.ShokoEpisode, bool) { return client.PreviousSeriesEpisodes(id, includeMissing, all) })
 }
 
 func (s *Server) handleShokoDashboard(w http.ResponseWriter, r *http.Request) {
@@ -178,35 +164,51 @@ func (s *Server) handleShokoCatalog(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Shoko not configured", 400)
 		return
 	}
-	catalog, err := client.Catalog(r.URL.Query().Get("refresh") == "true")
+	catalog, err := client.CatalogContext(r.Context(), r.URL.Query().Get("refresh") == "true")
+	browseResponse(w, r, catalog, err, client.PreviousCatalog)
+}
+
+// Cached fallback is opt-in. Endpoints used to make decisions continue to
+// fail closed, including older clients that don't understand the header.
+func browseResponse[T any](w http.ResponseWriter, r *http.Request, value T, err error, previous func() (T, bool)) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if err != nil {
+		if r.URL.Query().Get("cached") == "true" {
+			if last, ok := previous(); ok {
+				w.Header().Set("X-Shoko-Stale", "true")
+				jsonOK(w, last)
+				return
+			}
+		}
 		jsonError(w, err.Error(), 502)
 		return
 	}
-	jsonOK(w, catalog)
+	jsonOK(w, value)
 }
 
-func (s *Server) libraryFolders() []string {
-	var paths []string
-	shows := s.getMediaDir()
-	for _, root := range []string{shows, s.getMoviesDir()} {
-		entries, _ := os.ReadDir(root)
-		for _, entry := range entries {
-			if entry.IsDir() {
-				path := filepath.Join(root, entry.Name())
-				paths = append(paths, path)
-				if root == shows {
-					seasons, _ := os.ReadDir(path)
-					for _, season := range seasons {
-						if season.IsDir() && scanner.LibrarySeasonNumber(season.Name()) >= 0 {
-							paths = append(paths, filepath.Join(path, season.Name()))
-						}
-					}
-				}
+// Check the requested folder itself and its parent on disk for edits.
+func (s *Server) isFolder(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return false
+	}
+	for _, k := range []scanner.Kind{scanner.Shows, scanner.Movies} {
+		root := s.storageRoot(k)
+		if s.libraryIndex().Check(k, root) != nil {
+			continue
+		}
+		parent := filepath.Dir(path)
+		if parent != root {
+			if k != scanner.Shows || filepath.Dir(parent) != root || scanner.LibrarySeasonNumber(filepath.Base(path)) < 0 {
+				continue
+			}
+			if f, err := os.Lstat(parent); err != nil || !f.IsDir() {
+				continue
 			}
 		}
+		f, err := os.Lstat(path)
+		return err == nil && f.IsDir()
 	}
-	return paths
+	return false
 }
 
 func (s *Server) handleShokoFolderMap(w http.ResponseWriter, r *http.Request) {
@@ -215,7 +217,16 @@ func (s *Server) handleShokoFolderMap(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Shoko not configured", 400)
 		return
 	}
-	paths := s.libraryFolders()
+	var paths []string
+	for _, k := range []scanner.Kind{scanner.Shows, scanner.Movies} {
+		v, err := s.libraryIndex().View(r.Context(), k, s.storageRoot(k))
+		if err != nil {
+			w.Header().Add("X-Library-Stale", string(k))
+		}
+		if v != nil {
+			paths = append(paths, v.Folders...)
+		}
+	}
 	if len(paths) == 0 {
 		if r.URL.Query().Get("byPath") == "true" {
 			jsonOK(w, map[string]any{"matches": map[string]shoko.FolderMapping{}, "fileLookupFailed": false})
@@ -224,7 +235,7 @@ func (s *Server) handleShokoFolderMap(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]shoko.FolderMapping{})
 		return
 	}
-	catalog, err := client.Catalog(false)
+	catalog, err := client.CatalogContext(r.Context(), false)
 	if err != nil {
 		jsonError(w, err.Error(), 502)
 		return
@@ -234,7 +245,7 @@ func (s *Server) handleShokoFolderMap(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), 500)
 		return
 	}
-	files, err := client.BuildFolderMap(r.URL.Query().Get("refresh") == "true")
+	files, err := client.FoldersContext(r.Context(), r.URL.Query().Get("refresh") == "true")
 	matches := shoko.MatchFolders(paths, catalog, files, overrides)
 	if r.URL.Query().Get("byPath") == "true" {
 		jsonOK(w, map[string]any{"matches": matches, "fileLookupFailed": err != nil})
@@ -264,12 +275,12 @@ func (s *Server) handleSaveFolderMatch(w http.ResponseWriter, r *http.Request) {
 		Path    string
 		ShokoID *int
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || !slices.Contains(s.libraryFolders(), input.Path) {
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || !s.isFolder(input.Path) {
 		jsonError(w, "Choose an existing library folder", 400)
 		return
 	}
 	if input.ShokoID != nil && *input.ShokoID != 0 {
-		catalog, err := client.Catalog(false)
+		catalog, err := client.ForVerification().CatalogContext(r.Context(), true)
 		if err != nil {
 			jsonError(w, err.Error(), 502)
 			return
@@ -278,6 +289,10 @@ func (s *Server) handleSaveFolderMatch(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Series not found in Shoko", 400)
 			return
 		}
+	}
+	if client != s.Shoko.Load() || !s.isFolder(input.Path) {
+		jsonError(w, "Folder or server changed. Refresh first.", 409)
+		return
 	}
 	if err := database.SaveFolderMatch(client.ServerURL(), input.Path, input.ShokoID); err != nil {
 		jsonError(w, err.Error(), 500)

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useTasks } from '@/stores/tasks'
 import { useTransfers } from '@/stores/transfers'
 import { formatSpeed, formatEta } from '@/lib/utils'
 import { Progress } from '@/components/ui/progress'
@@ -19,6 +20,8 @@ import {
   Wrench,
   History,
   DatabaseBackup,
+  ListChecks,
+  HeartPulse,
   Settings,
   LogOut,
   Sun,
@@ -28,12 +31,14 @@ import {
 
 defineEmits<{
   'open-command': []
+  navigate: []
 }>()
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const transfers = useTransfers()
+const tasks = useTasks()
 const isDark = ref(false)
 const logoClickCount = ref(0)
 const showMenacing = ref(false)
@@ -62,6 +67,8 @@ const navItems = [
   { name: 'Activity', path: '/activity', icon: Activity },
   { name: 'Repair center', path: '/repairs', icon: Wrench },
   { name: 'History', path: '/history', icon: History },
+  { name: 'Tasks', path: '/tasks', icon: ListChecks },
+  { name: 'System health', path: '/system', icon: HeartPulse },
   { name: 'Backups', path: '/backups', icon: DatabaseBackup },
 ]
 
@@ -95,7 +102,7 @@ function isActive(path: string) {
 </script>
 
 <template>
-  <aside class="flex h-full w-56 flex-col overflow-y-auto bg-sidebar text-sidebar-foreground border-r border-sidebar-border">
+  <aside class="flex h-full w-full flex-col overflow-y-auto overscroll-contain md:w-56 bg-sidebar text-sidebar-foreground border-r border-sidebar-border">
     <!-- Logo -->
     <div
       class="flex items-center gap-2 p-4 cursor-pointer group transition-all duration-300"
@@ -103,7 +110,7 @@ function isActive(path: string) {
     >
       <Link class="h-6 w-6 text-sidebar-primary transition-all duration-300 group-hover:drop-shadow-[0_0_8px_var(--sidebar-primary)]" />
       <span class="text-xl font-display tracking-wider uppercase transition-all duration-300 group-hover:text-sidebar-primary group-hover:drop-shadow-[0_0_6px_var(--sidebar-primary)]">link-anime</span>
-      <span class="text-xs text-sidebar-primary/0 group-hover:text-sidebar-primary/30 transition-all duration-500 font-display select-none">&#x30B4;</span>
+      <span class="hidden text-xs md:inline text-sidebar-primary/0 group-hover:text-sidebar-primary/30 transition-all duration-500 font-display select-none">&#x30B4;</span>
     </div>
 
     <!-- Full-screen menacing easter egg overlay -->
@@ -135,28 +142,31 @@ function isActive(path: string) {
     </button>
 
     <!-- Navigation -->
-    <nav class="flex-1 space-y-1 p-2">
+    <nav aria-label="Main" class="flex-1 space-y-0.5 p-2">
       <Button
         v-for="item in navItems"
         :key="item.path"
         :variant="isActive(item.path) ? 'secondary' : 'ghost'"
         :class="[
-          'w-full justify-start gap-2 transition-all duration-200',
+          'h-10 w-full justify-start gap-2 transition-all duration-200 md:h-9',
           isActive(item.path)
             ? 'bg-sidebar-accent text-sidebar-accent-foreground border-l-2 border-sidebar-primary'
             : 'text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground border-l-2 border-transparent'
         ]"
-        @click="router.push(item.path)"
+        as-child
       >
-        <component :is="item.icon" class="h-4 w-4" />
-        {{ item.name }}
+        <RouterLink :to="item.path" @click="$emit('navigate')">
+          <component :is="item.icon" class="h-4 w-4" />
+          {{ item.name }}
+          <span v-if="item.path === '/tasks' && tasks.active.length" class="ml-auto rounded-full bg-sidebar-primary px-2 py-0.5 text-xs font-bold tabular-nums text-sidebar-primary-foreground">{{ tasks.active.length }}</span>
+        </RouterLink>
       </Button>
     </nav>
 
     <Separator class="bg-sidebar-border" />
 
     <button
-      v-if="transfers.active.length"
+      v-if="transfers.status === 'ready' && transfers.active.length"
       class="mx-3 my-3 space-y-2 rounded-md p-2 text-left text-xs hover:bg-sidebar-accent"
       @click="router.push('/downloads?tab=torrents')"
     >

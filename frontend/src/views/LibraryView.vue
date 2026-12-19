@@ -18,7 +18,8 @@ import TitleCard from '@/components/library/TitleCard.vue'
 const router = useRouter()
 const route = useRoute()
 const library = useLibraryStore()
-const saved = library.browse
+// An explicit search or dashboard shortcut takes precedence over the last visit.
+const saved = Object.keys(route.query).length ? undefined : library.browse
 library.browse = undefined
 const tab = usePersistedRef('library:tab', 'shows')
 const viewPreference = usePersistedRef('library:view', 'auto')
@@ -28,14 +29,17 @@ const filter = ref(saved?.filter ?? 'all')
 const limit = ref(saved?.limit ?? 48)
 const selectedPath = ref('')
 const selected = computed(() => library.folders.find(f => f.path === selectedPath.value))
-const online = computed(() => library.shoko === 'ready')
-const view = computed(() => viewPreference.value === 'auto' ? (online.value ? 'grid' : 'list') : viewPreference.value)
+const online = computed(() => library.shoko === 'ready' || library.catalog.length > 0)
+const showingCatalog = computed(() => online.value &&
+  (!library.matching || Object.keys(library.matches).length > 0 || !library.folders.length))
+const orderByName = new Intl.Collator(undefined, { numeric: true })
+const view = computed(() => viewPreference.value === 'auto' ? (showingCatalog.value ? 'grid' : 'list') : viewPreference.value)
 const term = computed(() => query.value.trim().toLowerCase())
-const { results, searching, failed } = useSeriesSearch(computed(() => online.value ? term.value : ''))
+const { results, searching, failed } = useSeriesSearch(computed(() => library.shoko === 'ready' ? term.value : ''))
 const aliases = computed(() => new Set(results.value.map(s => s.IDs.ID)))
 const page = ref<HTMLElement>()
-const review = computed(() => online.value && ['issues', 'unidentified'].includes(filter.value) ? filter.value : '')
-const waiting = computed(() => library.loading || library.matching || !!review.value && library.inspecting)
+const review = computed(() => library.shoko === 'ready' && ['issues', 'unidentified'].includes(filter.value) ? filter.value : '')
+const waiting = computed(() => library.loading || library.readingCatalog || library.matching || !!review.value && library.inspecting)
 const testFile = (file: ShokoReview) => filter.value === 'unidentified' ? unidentified(file) : problem(file)
 
 interface Entry {
@@ -50,7 +54,7 @@ const entries = computed(() => {
   const items: Entry[] = []
   const { foldersBySeries, filesBySeries, filesByFolder, mapped } = library.index
   const movies = tab.value === 'movies'
-  if (online.value && filter.value !== 'unmatched') {
+  if (showingCatalog.value && filter.value !== 'unmatched') {
     for (const series of library.catalog) {
       const folders = foldersBySeries.get(series.id) ?? []
       const isMovie = series.type === 'Movie' || (folders.length > 0 && folders.every(f => !('seasons' in f)))
@@ -66,7 +70,7 @@ const entries = computed(() => {
     }
   }
   for (const folder of movies ? library.movies : library.shows) {
-    if (online.value && (library.matching || mapped.has(folder.path) || !review.value && !['all', 'unmatched'].includes(filter.value))) continue
+    if (showingCatalog.value && (mapped.has(folder.path) || !review.value && !['all', 'unmatched'].includes(filter.value))) continue
     if (term.value && !folder.name.toLowerCase().includes(term.value)) continue
     const issues = filesByFolder.get(folder.path)?.filter(testFile).length ?? 0
     if (review.value && !issues) continue
@@ -82,7 +86,7 @@ const entries = computed(() => {
       const difference = (b.series?.airDate ?? '').localeCompare(a.series?.airDate ?? '')
       if (difference) return difference
     }
-    return a.name.localeCompare(b.name, undefined, { numeric: true })
+    return orderByName.compare(a.name, b.name)
   })
 })
 
@@ -92,9 +96,12 @@ function clear() {
 }
 
 watch(online, ready => { if (!ready) filter.value = 'all' })
+watch(() => library.shoko, status => {
+  if (status === 'offline' && ['issues', 'unidentified'].includes(filter.value)) filter.value = 'all'
+}, { immediate: true })
 watch([tab, filter, term, order], () => { limit.value = 48 })
-watch([review, online, () => library.matching, () => library.loading], () => {
-  if (review.value && online.value && !library.loading && !library.matching && !library.inspected && !library.inspecting) library.inspect()
+watch([review, online, () => library.matching, () => library.loading, () => library.readingCatalog], () => {
+  if (review.value && !library.readingCatalog && !library.loading && !library.matching && !library.inspected && !library.inspecting) library.inspect()
 }, { immediate: !!saved })
 watch(() => route.query, params => {
   if (route.name !== 'library' || saved && !page.value) return
@@ -109,17 +116,36 @@ watch(() => route.query, params => {
   }
 }, { immediate: true })
 
+const cardFor = (id: number) => page.value?.querySelector<HTMLElement>('[data-series="' + id + '"]')
 onBeforeRouteLeave(to => {
-  if (to.name === 'series-detail') {
-    library.browse = { query: query.value, filter: filter.value, limit: limit.value, scroll: page.value?.closest('main')?.scrollTop ?? 0 }
+  const main = page.value?.closest('main')
+  if (!main) return
+  const id = Number(to.params.id)
+  const card = to.name === 'series-detail' ? cardFor(id) : undefined
+  library.browse = {
+    query: query.value, filter: filter.value, limit: limit.value, scroll: main.scrollTop,
+    anchor: card ? { id, top: card.getBoundingClientRect().top } : undefined,
   }
 })
 onMounted(async () => {
-  if (!saved) await library.load()
-  else {
-    await nextTick()
-    page.value?.closest('main')?.scrollTo({ top: saved.scroll })
+  library.load()
+  if (!saved) return
+  await nextTick()
+  const main = page.value?.closest('main')
+  if (!main) return
+  main.scrollTop = saved.scroll
+  const anchor = saved.anchor
+  if (!anchor) return
+  // Offscreen cards initially have estimated heights. Keep the selected
+  // title in place as the browser measures cards near the restored position.
+  const align = () => {
+    const card = cardFor(anchor.id)
+    if (card && main.isConnected) main.scrollTop += card.getBoundingClientRect().top - anchor.top
   }
+  requestAnimationFrame(() => {
+    align()
+    requestAnimationFrame(align)
+  })
 })
 </script>
 
@@ -163,8 +189,8 @@ onMounted(async () => {
             <option value="all">All titles</option>
             <option value="incomplete">Incomplete</option>
             <option value="complete">Complete</option>
-            <option value="issues">Needs review</option>
-            <option value="unidentified">Unidentified files</option>
+            <option :disabled="library.shoko !== 'ready'" value="issues">Needs review</option>
+            <option :disabled="library.shoko !== 'ready'" value="unidentified">Unidentified files</option>
             <option value="unmatched">Unmatched folders</option>
             <option v-if="tab === 'shows'" value="ova">OVAs</option>
             <option value="airing">Currently airing</option>
@@ -177,8 +203,14 @@ onMounted(async () => {
         </template>
       </div>
     </div>
-    <p v-if="library.localError" class="text-sm text-destructive" role="alert">Couldn’t read all local folders. Check the directory settings.</p>
-    <p v-if="library.shoko === 'offline'" role="status" class="text-sm text-amber-700 dark:text-amber-400">Shoko unavailable. Showing local folders.</p>
+    <p v-if="library.localError" class="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm" role="alert">
+      Couldn’t verify {{ library.unavailable.join(' and ') }}. Saved results may be out of date.
+      <RouterLink class="font-medium underline" to="/system">Check storage</RouterLink>
+    </p>
+    <p v-if="library.readingCatalog" role="status" class="flex items-center gap-2 text-sm text-muted-foreground">
+      <Loader2 class="size-4 motion-safe:animate-spin" /> {{ library.matching ? 'Matching folders…' : 'Loading Shoko titles…' }}
+    </p>
+    <p v-if="library.shoko === 'offline'" role="status" class="text-sm text-amber-700 dark:text-amber-400">Shoko unavailable. {{ library.catalog.length ? 'Showing saved metadata. Matches are read-only.' : 'Showing local folders.' }}</p>
     <p v-else-if="library.mappingError" role="status" class="text-sm text-amber-700 dark:text-amber-400">Some folder matches couldn’t be verified. Refresh to retry.</p>
     <p v-if="failed" role="status" class="text-sm text-muted-foreground">Shoko alias search unavailable. Showing title matches.</p>
     <p v-if="review && library.inspectionError" role="alert" class="text-sm text-destructive">{{ library.inspectionError }} <button class="underline" @click="library.inspect(true)">Retry</button></p>
@@ -187,7 +219,7 @@ onMounted(async () => {
       {{ review === 'issues' ? 'Titles with link or identification issues.' : 'Titles with files awaiting identification.' }}
       <RouterLink class="text-primary underline" to="/missing?tab=unidentified">All unidentified files</RouterLink>
     </p>
-    <div v-if="library.loading" class="poster-grid">
+    <div v-if="library.loading && !entries.length" class="poster-grid">
       <Skeleton v-for="i in 8" :key="i" class="aspect-[2/3]" />
     </div>
     <EmptyState v-else-if="!entries.length && !searching && !waiting && !library.localError && !(review && library.inspectionError)"
@@ -195,10 +227,10 @@ onMounted(async () => {
       :heading="term || filter !== 'all' ? 'No matching titles' : 'No titles yet'"
       :action-label="term || filter !== 'all' ? 'Clear filters' : 'Link files'"
       @action="term || filter !== 'all' ? clear() : router.push('/link')" />
-    <div v-else :class="view === 'grid' ? 'poster-grid' : 'divide-y border-y'">
+    <div v-else :class="view === 'grid' ? 'poster-grid' : 'title-list divide-y border-y'">
       <TitleCard v-for="entry in entries.slice(0, limit)" :key="entry.key"
-        :title="entry.name" :series="entry.series" :folders="entry.folders" :list="view === 'list'"
-        :online="online" :movie="tab === 'movies'" :issues="entry.issues" :review="review" @folder="selectedPath = $event" />
+        :data-series="entry.series?.id" :title="entry.name" :series="entry.series" :folders="entry.folders" :list="view === 'list'"
+        :online="showingCatalog && !library.mappingError && library.shoko === 'ready'" :movie="tab === 'movies'" :issues="entry.issues" :review="review" @folder="selectedPath = $event" />
     </div>
     <div v-if="entries.length > limit" class="text-center">
       <Button variant="outline" @click="limit += 48">Load more ({{ limit }}/{{ entries.length }})</Button>
@@ -208,6 +240,13 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.title-list > article, .poster-grid > article {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 7rem;
+}
+.poster-grid > article {
+  contain-intrinsic-block-size: auto 22rem;
+}
 .poster-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(188px, 46%), 1fr));

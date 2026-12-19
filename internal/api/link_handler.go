@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -31,6 +32,12 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !req.DryRun {
+		if err := s.canLink([]models.LinkRequest{req}); err != nil {
+			jsonError(w, err.Error(), 503)
+			return
+		}
+	}
 	downloadDir := s.getDownloadDir()
 	mediaDir := s.getMediaDir()
 	moviesDir := s.getMoviesDir()
@@ -53,6 +60,7 @@ func (s *Server) notifyLinked(items []models.LinkRequest, results []models.LinkR
 	var size int64
 	for i, result := range results {
 		if result.Linked > 0 {
+			s.Linked(items[i])
 			sources++
 			last = i
 			linked += result.Linked
@@ -149,6 +157,9 @@ func (s *Server) handleUnlinkPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.canChangeLibrary(w, path) {
+		return
+	}
 	preview, err := linker.UnlinkPreview(path)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
@@ -160,8 +171,9 @@ func (s *Server) handleUnlinkPreview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUnlink(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Path  string `json:"path"`
-		Force bool   `json:"force"`
+		Path     string `json:"path"`
+		Force    bool   `json:"force"`
+		Revision string `json:"revision"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "invalid request", http.StatusBadRequest)
@@ -173,18 +185,27 @@ func (s *Server) handleUnlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.protect(w, "Before folder unlink") {
+	if !s.protectChange(w, "Before folder unlink", req.Path) {
 		return
 	}
-	result, err := linker.Unlink(req.Path, req.Force)
+	if !s.linkRoots().LibraryPath(req.Path) {
+		jsonError(w, "Folder changed. Review the files again.", http.StatusConflict)
+		return
+	}
+	result, err := linker.UnlinkReviewed(req.Path, req.Force, req.Revision)
+	if result != nil && result.Linked > 0 {
+		s.changedPaths(append(result.Files, req.Path)...)
+		s.notifyRemoval("Unlinked: "+filepath.Base(req.Path), result.Linked)
+	}
+	if errors.Is(err, linker.ErrChanged) {
+		jsonError(w, "Folder or file copies changed. Review the files again.", http.StatusConflict)
+		return
+	}
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	if result.Linked > 0 {
-		s.notifyRemoval("Unlinked: "+filepath.Base(req.Path), result.Linked)
-	}
 	jsonOK(w, result)
 }
 
@@ -228,12 +249,8 @@ func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), 400)
 		return
 	}
-	if !s.protect(w, "Before undoing links") {
-		return
-	}
-	result, err := roots.Undo(entry.BatchID, ids)
-	if err != nil {
-		jsonError(w, err.Error(), 400)
+	result := s.undoSelected(w, entry.BatchID, ids, "Before undoing links")
+	if result == nil {
 		return
 	}
 	if result.Linked > 0 {

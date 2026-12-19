@@ -110,6 +110,9 @@ func (s *Server) handleQbitDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.DeleteFiles {
+		s.wakeIndex()
+	}
 	jsonOK(w, map[string]bool{"ok": true})
 }
 

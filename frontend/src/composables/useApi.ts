@@ -1,46 +1,9 @@
-import { backupFileKind, type Backup, type BackupOverview, type Policy, type RecoveryEvent, type RestorePreview } from '@/lib/backups'
+import { read, request } from '@/lib/transport'
+import type { FeedStatus, SystemReport, Task, TaskKind } from '@/lib/system'
+import { type Backup, type BackupOverview, type Policy, type RecoveryEvent, type RestorePreview } from '@/lib/backups'
 import type { QualityProfile, ReleaseChoice, SeriesExtras, Decision, Activity, Gap, ShokoReview, ImportState, LinkBatch, HistoryFile, HealthReport, RepairRequest, RepairPlan, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
 
-export class ApiError extends Error {
-  status: number
-  constructor(message: string, status: number) {
-    super(message)
-    this.status = status
-  }
-}
-
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const opts: RequestInit = {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-  }
-  if (typeof File !== 'undefined' && body instanceof File) {
-    opts.headers = { 'Content-Type': backupFileKind(body.name) === 'configuration' ? 'application/json' : 'application/zip' }
-    opts.body = body
-  } else if (body !== undefined) {
-    opts.body = JSON.stringify(body)
-  }
-
-  const resp = await fetch(`/api${path}`, opts)
-
-  if (resp.status === 401) {
-    // Redirect to login if unauthorized
-    if (window.location.pathname !== '/login') {
-      window.location.href = '/login'
-    }
-    throw new ApiError('Unauthorized', 401)
-  }
-
-  if (resp.status === 413) throw new ApiError('File too large. Check the upload limit on the server and proxy.', 413)
-  const data = await resp.json()
-
-  if (!resp.ok) {
-    throw new ApiError(data.error || 'Request failed', resp.status)
-  }
-
-  return data as T
-}
+export { ApiError } from '@/lib/transport'
 
 function releasePreview({ id, linkId, path, source, revision }: ShokoReview) {
   return { id, linkId, path, source, revision }
@@ -48,6 +11,12 @@ function releasePreview({ id, linkId, path, source, revision }: ShokoReview) {
 
 export function useApi() {
   return {
+    tasks: () => request<Task[]>('GET', '/tasks'),
+    startTask: (kind: TaskKind, target?: string) => request<Task>('POST', '/tasks', { kind, target }),
+    cancelTask: (id: string) => request<Task>('POST', '/tasks/' + id + '/cancel'),
+    retryTask: (id: string) => request<Task>('POST', '/tasks/' + id + '/retry'),
+    systemHealth: () => request<SystemReport>('GET', '/system/health'),
+    rssStatus: () => request<FeedStatus>('GET', '/rss/status'),
     backups: () => request<BackupOverview>('GET', '/recovery'),
     createBackup: () => request<Backup>('POST', '/recovery/backup'),
     saveBackupPolicy: (policy: Policy) => request<boolean>('PUT', '/recovery/schedule', policy),
@@ -58,7 +27,6 @@ export function useApi() {
     cancelRestore: (token: string) => request<boolean>('POST', '/recovery/cancel', { token }),
     restore: (token: string) => request<RecoveryEvent>('POST', '/recovery/restore', { token, confirm: true }),
     checkRecovery: () => request<boolean>('POST', '/recovery/check'),
-    rssPaused: () => request<boolean>('GET', '/recovery/paused'),
     resumeRSS: () => request<boolean>('POST', '/recovery/resume', { confirm: true }),
 
     // Auth
@@ -67,19 +35,22 @@ export function useApi() {
     checkAuth: () => request<{ authenticated: boolean }>('GET', '/auth/check'),
 
     // Library
-    getShows: () => request<Show[]>('GET', '/library/shows'),
-    getMovies: () => request<Movie[]>('GET', '/library/movies'),
-    getStats: () => request<LibraryStats>('GET', '/library/stats'),
+    getShows: (refresh = false) => read<Show[]>('/library/shows?summary=true&refresh=' + refresh),
+    getMovies: (refresh = false) => read<Movie[]>('/library/movies?summary=true&refresh=' + refresh),
+    folder: (folder: Movie | Show) => read<Movie | Show>('/library/folder?kind=' +
+      ('seasons' in folder ? 'shows' : 'movies') + '&path=' + encodeURIComponent(folder.path)),
+    getStats: () => read<LibraryStats>('/library/stats'),
 
     // Downloads
     getDownloads: () => request<DownloadItem[]>('GET', '/downloads'),
+    downloadSnapshot: (refresh = false) => read<DownloadItem[]>('/downloads?refresh=' + refresh),
     parseRelease: (name: string) => request<ParseResult>('GET', `/downloads/parse?name=${encodeURIComponent(name)}`),
 
     // Link operations
     link: (req: LinkRequest) => request<LinkResult>('POST', '/link', req),
     linkPreview: (req: LinkRequest) => request<LinkResult>('POST', '/link/preview', req),
     unlinkPreview: (path: string) => request<UnlinkPreview>('GET', `/link/unlink/preview?path=${encodeURIComponent(path)}`),
-    unlink: (path: string, force = false) => request<LinkResult>('DELETE', '/link/unlink', { path, force }),
+    unlink: (path: string, force = false, revision?: string) => request<LinkResult>('DELETE', '/link/unlink', { path, force, revision }),
     undoPreview: () => request<{ preview: UnlinkPreview; entry: HistoryEntry }>('GET', '/link/undo/preview'),
     undo: (force = false) => request<{ result: LinkResult; entry: HistoryEntry }>('POST', '/link/undo', { force }),
 
@@ -130,8 +101,11 @@ export function useApi() {
     shokoDashboard: () => request<ShokoDashboard>('GET', '/shoko/dashboard'),
     shokoSeries: (page = 1, pageSize = 50) => request<{ series: ShokoSeries[]; total: number }>('GET', `/shoko/series?page=${page}&pageSize=${pageSize}`),
     shokoSeriesSearch: (q: string) => request<ShokoSeries[]>('GET', `/shoko/series/search?q=${encodeURIComponent(q)}`),
-    shokoSeriesDetail: (id: number) => request<ShokoSeries>('GET', `/shoko/series/${id}`),
-    seriesExtras: (id: number) => request<SeriesExtras>('GET', `/shoko/series/${id}/extras`),
+    shokoSeriesDetail: (id: number, refresh = false) => read<ShokoSeries>('/shoko/series/' + id + '?cached=true&refresh=' + refresh),
+    seriesExtras: (id: number, refresh = false) => request<SeriesExtras>('GET', '/shoko/series/' + id + '/extras?refresh=' + refresh),
+    episodeSnapshot: (id: number, refresh = false) => read<ShokoEpisode[]>('/shoko/series/' + id +
+      '/episodes?includeMissing=true&allTypes=true&cached=true&refresh=' + refresh),
+    catalogSnapshot: (refresh = false) => read<SeriesSummary[]>('/shoko/catalog?cached=true&refresh=' + refresh),
     qualityProfiles: () => request<Record<number, QualityProfile>>('GET', '/library/quality/profiles'),
     saveQualityProfile: (series: number, profile: QualityProfile | null) =>
       request<QualityProfile | null>('PUT', '/library/quality/profiles/' + series, profile),
@@ -140,7 +114,7 @@ export function useApi() {
       request<boolean>('POST', '/library/quality/unlink', {
         series, episode, keep: releasePreview(keep), remove: releasePreview(remove),
       }),
-    inspection: (refresh = false) => request<ShokoReview[]>('GET', '/library/inspection?refresh=' + refresh),
+    inspection: (refresh = false, series?: number) => request<ShokoReview[]>('GET', '/library/inspection?refresh=' + refresh + (series ? '&series=' + series : '')),
     shokoSeriesEpisodes: (id: number, includeMissing = true) => request<ShokoEpisode[]>('GET', `/shoko/series/${id}/episodes?includeMissing=${includeMissing}&allTypes=true`),
     catalog: (refresh = false) => request<SeriesSummary[]>('GET', '/shoko/catalog?refresh=' + refresh),
     folderMatches: (refresh = false) => request<{ matches: Record<string, FolderMatch>; fileLookupFailed: boolean }>('GET', '/shoko/folder-map?byPath=true&refresh=' + refresh),
@@ -150,7 +124,7 @@ export function useApi() {
     activity: (attention = false, kind = '', before = 0, limit = 50) =>
       request<Activity[]>('GET', `/activity?attention=${attention}&kind=${kind}&before=${before}&limit=${limit}`),
     dismiss: (id: number) => request<boolean>('POST', '/activity/dismiss', { id }),
-    gaps: () => request<Gap[]>('GET', '/shoko/gaps'),
+    gaps: (refresh = false) => request<Gap[]>('GET', '/shoko/gaps?refresh=' + refresh),
     review: (refresh = false) => request<ShokoReview[]>('GET', '/shoko/review?refresh=' + refresh),
     importStatus: () => request<ImportState>('GET', '/shoko/import'),
     importFiles: () => request<boolean>('POST', '/shoko/import'),

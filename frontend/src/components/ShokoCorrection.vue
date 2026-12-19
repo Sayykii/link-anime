@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLibraryStore } from '@/stores/library'
 import { computed, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Loader2 } from 'lucide-vue-next'
@@ -14,6 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 const props = defineProps<{ file: ShokoReview }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const api = useApi()
+const library = useLibraryStore()
 const catalog = ref<SeriesSummary[]>([])
 const query = ref('')
 const series = ref(0)
@@ -63,6 +65,7 @@ async function submit() {
   busy.value = true
   try {
     await api.correct(props.file, confirm.value, series.value, episode.value)
+    library.expire()
     toast.success(confirm.value === 'rescan' ? 'Rescan requested. Refresh to see the result.' : 'Episode submitted to Shoko')
     emit('saved')
   } catch (e) {

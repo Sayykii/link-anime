@@ -4,6 +4,9 @@ import { useIntervalFn } from '@vueuse/core'
 import { Archive, CalendarClock, CheckCircle, ChevronRight, CircleAlert, DatabaseBackup, Download, FileCheck2, FileJson, History, Loader2, Pencil, RefreshCw, RotateCcw, Rss, Upload, X } from 'lucide-vue-next'
 import { useApi } from '@/composables/useApi'
 import { useLibraryStore } from '@/stores/library'
+import { useTasks } from '@/stores/tasks'
+import { useWebSocket } from '@/composables/useWebSocket'
+import TaskProgress from '@/components/TaskProgress.vue'
 import { useTransfers } from '@/stores/transfers'
 import { backupDate, policyDays, week, type Backup, type BackupOverview, type RecoveryEvent, type RestorePreview } from '@/lib/backups'
 import { formatSize } from '@/lib/utils'
@@ -24,7 +27,13 @@ const days = computed(() => policy.value ? policyDays(policy.value) : [])
 const size = computed(() => formatSize(state.value?.backups.reduce((sum, b) => sum + b.bytes, 0) ?? 0))
 const snapshots = computed(() => new Map(state.value?.backups.map(b => [b.id, b])))
 const panel = ref<'files' | 'log'>('files')
-const busy = ref('')
+const tasks = useTasks()
+const operation = ref('')
+const taskID = ref('')
+const active = computed(() => tasks.active.find(t => ['backup', 'scheduled', 'verify', 'integrity'].includes(t.kind)))
+const busy = computed(() => operation.value || (active.value
+  ? active.value.kind === 'backup' ? 'create' : active.value.target || 'verify'
+  : ''))
 const error = ref('')
 const loadError = ref('')
 const verified = ref('')
@@ -62,22 +71,19 @@ async function load() {
 
 async function action(key: string, run: () => Promise<void>) {
   if (busy.value) return
-  busy.value = key
+  operation.value = key
   error.value = ''
   notice.value = ''
   try { await run() }
   catch (e) {
     error.value = e instanceof Error ? e.message : 'Could not complete the request.'
-  } finally { busy.value = '' }
+  } finally { operation.value = '' }
 }
 
 function create() {
   action('create', async () => {
-    const copy = await api.createBackup()
-    verified.value = copy.id
+    taskID.value = (await tasks.start('backup')).id
     panel.value = 'files'
-    notice.value = 'Backup saved and verified'
-    await load()
   })
 }
 
@@ -85,11 +91,23 @@ function verify(b?: Backup) {
   action(b?.id ?? 'verify', async () => {
     verified.value = ''
     if (!b) dbChecked.value = ''
-    await api.verifyBackup(b?.id)
-    if (b) verified.value = b.id
-    else dbChecked.value = new Date().toISOString()
+    taskID.value = (await tasks.start(b ? 'verify' : 'integrity', b?.id)).id
   })
 }
+
+watch(() => tasks.items.find(task => task.id === taskID.value), task => {
+  if (!task?.finished) return
+  taskID.value = ''
+  if (task.status === 'completed') {
+    if (task.backupId) verified.value = task.backupId
+    if (task.kind === 'integrity') dbChecked.value = task.finished
+    notice.value = task.message ?? 'Check completed.'
+  } else error.value = task.message ?? 'The task stopped.'
+})
+watch(active, (current, previous) => {
+  if (previous && !current) load()
+})
+useWebSocket().on('resync', () => { if (!review.value) load() })
 
 function preview(b: Backup) {
   action(b.id, async () => { review.value = await api.previewBackup(b.id) })
@@ -108,13 +126,7 @@ function restored(event: RecoveryEvent) {
   panel.value = 'log'
   notice.value = event.kind === 'configuration' ? 'Settings imported' : 'Backup restored'
   // Drop cached paths and assignments before the next Library visit.
-  library.browse = undefined
-  library.matches = {}
-  library.catalog = []
-  library.shoko = 'loading'
-  library.files = []
-  library.inspected = false
-  library.pendingSources = []
+  library.reset()
   library.fetchLocal()
   transfers.refresh()
   load()
@@ -163,6 +175,10 @@ useIntervalFn(() => { if (!document.hidden && !busy.value && !review.value && !p
         </Button>
       </div>
     </header>
+    <TaskProgress v-if="active" :task="active" class="rounded-xl border bg-card p-4">
+      <RouterLink class="text-sm font-medium text-primary underline" to="/tasks">View tasks</RouterLink>
+    </TaskProgress>
+    <p v-if="active && tasks.error" role="status" class="text-sm text-amber-700 dark:text-amber-400">Waiting to reconnect for the latest progress.</p>
     <div v-if="loadError || error || state?.problem" ref="errorPanel" role="alert" class="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/50 bg-destructive/5 p-4 text-sm">
       <CircleAlert class="size-5 shrink-0 text-destructive" />
       <p class="min-w-0 flex-1 basis-52 wrap-anywhere">{{ loadError || error || state?.problem }}</p>

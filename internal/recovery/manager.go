@@ -43,7 +43,7 @@ func (m *Manager) BeforeMigration(schema int) error {
 	if previous == "" {
 		previous = "pre-4.6"
 	}
-	_, err := m.snapshot("migration", "Before database upgrade", previous, schema)
+	_, err := m.snapshot("migration", "Before database upgrade", previous, schema, nil)
 	return err
 }
 
@@ -165,10 +165,20 @@ func (m *Manager) Init() error {
 	return nil
 }
 
+type Progress func(stage string, done, total int)
+
+func (p Progress) report(stage string, done, total int) {
+	if p != nil {
+		p(stage, done, total)
+	}
+}
 func (m *Manager) Create(kind, reason string) (Backup, error) {
+	return m.CreateWithProgress(kind, reason, nil)
+}
+func (m *Manager) CreateWithProgress(kind, reason string, publish Progress) (Backup, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	b, err := m.snapshot(kind, reason, m.Version, database.SchemaVersion)
+	b, err := m.snapshot(kind, reason, m.Version, database.SchemaVersion, publish)
 	if err != nil || kind != "safety" {
 		return b, err
 	}
@@ -194,6 +204,9 @@ func (m *Manager) Due() bool {
 // RunDue runs at most once for a missed time, even after a long downtime.
 // Persist the next run before pruning and retry failed writes at most hourly.
 func (m *Manager) RunDue() (*Backup, error) {
+	return m.RunDueWithProgress(nil)
+}
+func (m *Manager) RunDueWithProgress(publish Progress) (*Backup, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
@@ -208,7 +221,7 @@ func (m *Manager) RunDue() (*Backup, error) {
 	if p.Mode == "off" || p.Next == nil || now.Before(*p.Next) {
 		return nil, nil
 	}
-	b, err := m.snapshot("scheduled", "Scheduled backup", m.Version, database.SchemaVersion)
+	b, err := m.snapshot("scheduled", "Scheduled backup", m.Version, database.SchemaVersion, publish)
 	if err == nil {
 		err = m.save(p)
 	}

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useAsyncState } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { useLibraryStore } from '@/stores/library'
+import { feedLabel, type Task } from '@/lib/system'
 import { useTransfers } from '@/stores/transfers'
 import { ApiError, useApi } from '@/composables/useApi'
 import { useWebSocket } from '@/composables/useWebSocket'
@@ -21,17 +22,18 @@ const transfers = useTransfers()
 const { on } = useWebSocket()
 
 // Failures are rendered per panel instead of being reported as uncaught exceptions.
-const panel = { onError: () => {} }
+const panel = { onError: () => {}, resetOnExecute: false }
 
 // Load each panel independently. Optional integrations can take much longer than local scans.
 const { state: downloads, error: downloadError, execute: readDownloads } = useAsyncState(api.getDownloads, null, panel)
 const { state: history, error: historyError, execute: readHistory } = useAsyncState(() => api.getHistory(5), null, panel)
-const { state: local, error: localError, execute: readStats } = useAsyncState(api.getStats, null, panel)
+const { state: localResult, error: localError, execute: readStats } = useAsyncState(api.getStats, null, panel)
 const { state: dashboard, error: shokoError, execute: readShoko } = useAsyncState(api.shokoDashboard, null, panel)
-const { state: rules, error: rssError, execute: readRules } = useAsyncState(api.listRSSRules, null, panel)
+const { state: rules, error: rssError, execute: readRules } = useAsyncState(api.rssStatus, null, panel)
+const local = computed(() => localResult.value?.data)
 
 const { state: attention, execute: readAttention } = useAsyncState(() => api.activity(true, '', 0, 4), [], panel)
-on('rss_match', () => readAttention())
+on('rss_match', () => { readAttention(); readRules() })
 on('shoko_import', () => readAttention())
 on('shoko_verified', () => { readAttention(); readShoko() })
 
@@ -44,12 +46,20 @@ function refresh() {
   readRules()
   transfers.refresh()
 }
+on('resync', refresh)
+on('tasks_changed', data => {
+  const task = data as Task
+  if (task.status !== 'completed' && task.status !== 'failed') return
+  if (task.kind === 'scan' || task.kind === 'rescan') { readStats(); readDownloads() }
+  if (task.kind === 'sync') readShoko()
+  if (task.kind === 'recovery') { readRules(); readAttention() }
+})
 on('download_complete', () => readDownloads())
 on('autolink_complete', () => { readDownloads(); readHistory(); readStats() })
 
-const ready = computed(() => (downloads.value ?? []).filter(needsLink))
+const ready = computed(() => downloadError.value ? [] : (downloads.value ?? []).filter(needsLink))
 const groups = computed(() => groupDownloads(ready.value))
-const stats = computed(() => dashboard.value?.stats)
+const stats = computed(() => shokoOff.value ? undefined : dashboard.value?.stats)
 const missing = computed(() => stats.value?.MissingEpisodesCollecting)
 const unavailable = computed(() => dashboard.value?.unavailable ?? [])
 const shokoOff = computed(() => shokoError.value instanceof ApiError && shokoError.value.status === 400)
@@ -59,20 +69,12 @@ const shokoStatus = computed(() => {
   if (!dashboard.value) return 'Checking'
   return unavailable.value.length ? 'Partial data' : 'Connected'
 })
-const rssStatus = computed(() => {
-  if (rssError.value) return 'Unavailable'
-  if (!rules.value) return 'Checking'
-  const active = rules.value.filter(rule => rule.enabled)
-  if (!active.length) return 'No active rules'
-  if (active.some(rule => rule.lastCheck && Date.now() - Date.parse(rule.lastCheck) > 30 * 60_000)) return 'Check overdue'
-  if (active.some(rule => !rule.lastCheck)) return 'Awaiting first check'
-  return active.length + (active.length === 1 ? ' active rule' : ' active rules')
-})
+const rssStatus = computed(() => rssError.value ? 'Unavailable' : rules.value ? feedLabel(rules.value) : 'Checking')
 const integrations = computed(() => [
   { name: 'Shoko', text: shokoStatus.value, to: shokoOff.value ? '/settings' : '/activity?tab=shoko', ok: shokoStatus.value === 'Connected' },
   { name: 'qBittorrent', text: { checking: 'Checking', ready: transfers.live ? 'Live' : 'Connected', unconfigured: 'Not configured', offline: 'Unavailable' }[transfers.status],
     to: transfers.status === 'ready' ? '/downloads?tab=torrents' : '/settings', ok: transfers.status === 'ready' },
-  { name: 'RSS', text: rssStatus.value, to: '/rss', ok: /^\d/.test(rssStatus.value) },
+  { name: 'RSS', text: rssStatus.value, to: rules.value?.paused ? '/backups' : '/rss', ok: !rssError.value && rules.value?.status === 'ok' },
 ])
 const counts = computed(() => stats.value ? [
   ['Series', stats.value.SeriesCount], ['Files', stats.value.FileCount],
@@ -108,14 +110,21 @@ function dateLabel(value?: string) {
 
     <nav aria-label="Integrations" class="flex flex-wrap gap-x-5 gap-y-2 text-xs">
       <RouterLink v-for="service in integrations" :key="service.name" :to="service.to" class="flex items-center gap-2 hover:underline">
-        <span class="size-2 rounded-full" :class="service.ok ? 'bg-emerald-500' : ['Unavailable', 'Partial data', 'Check overdue'].includes(service.text) ? 'bg-amber-500' : 'bg-muted-foreground/50'" />
+        <span class="size-2 rounded-full" :class="service.ok ? 'bg-emerald-500' : ['Unavailable', 'Partial data', 'Check overdue', 'Paused after recovery'].includes(service.text) ? 'bg-amber-500' : 'bg-muted-foreground/50'" />
         <span class="font-medium">{{ service.name }}</span>
         <span class="text-muted-foreground">{{ service.text }}</span>
       </RouterLink>
+      <RouterLink class="font-medium text-primary hover:underline" to="/system">System health</RouterLink>
     </nav>
 
+    <p v-if="localResult?.stale.length || localError" role="alert" class="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+      Couldn’t verify {{ localResult?.stale.join(' and ') || 'library storage' }}. Local counts may be out of date.
+      <RouterLink class="underline" to="/system">Check storage</RouterLink>
+    </p>
+
     <p v-if="!shokoOff && (shokoError || unavailable.length)" role="status" class="text-sm text-amber-800 dark:text-amber-400">
-      {{ stats ? 'Some Shoko sections are unavailable.' : 'Shoko stats unavailable. Using the local library.' }}
+      {{ shokoError && dashboard ? 'Shoko unavailable. Saved data may be out of date.'
+        : stats ? 'Some Shoko sections are unavailable.' : local ? 'Shoko stats unavailable. Using the local library.' : 'Shoko stats unavailable.' }}
       <button class="ml-1 underline" @click="readShoko()">Retry</button>
     </p>
     <section v-if="attention.length" class="rounded-xl border border-amber-500/40 bg-card p-4">
@@ -139,19 +148,18 @@ function dateLabel(value?: string) {
         <p class="mt-1 flex items-center gap-2 text-xl font-semibold group-hover:underline">{{ missing }} <ArrowRight class="size-4 text-primary" /></p>
       </RouterLink>
     </div>
-    <p v-else-if="localError" role="alert">Couldn’t read library statistics. Check the media directories.</p>
-    <Skeleton v-else class="h-24" />
+    <Skeleton v-else-if="!localError" class="h-24" />
 
     <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <div class="min-w-0 space-y-5">
         <section class="rounded-xl border bg-card">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
             <h2 class="flex items-center gap-2 font-semibold"><Link class="size-4 text-primary" /> Ready to link
-              <span v-if="downloads" class="text-muted-foreground">{{ ready.length }}</span>
+              <span v-if="downloads && !downloadError" class="text-muted-foreground">{{ ready.length }}</span>
             </h2>
             <RouterLink to="/downloads?tab=local&filter=unlinked" class="text-sm text-primary hover:underline">View downloads</RouterLink>
           </div>
-          <p v-if="downloadError" role="alert" class="p-5 text-sm">Couldn’t read downloads. <button class="underline" @click="readDownloads()">Retry</button></p>
+          <p v-if="downloadError" role="alert" class="p-5 text-sm">Couldn’t verify downloads. <RouterLink class="mr-1 underline" to="/system">Check storage</RouterLink> <button class="underline" @click="readDownloads()">Retry</button></p>
           <Skeleton v-else-if="!downloads" class="m-4 h-16" />
           <div v-else-if="!ready.length" class="flex items-center gap-3 p-5 text-sm text-muted-foreground">
             <CheckCircle class="size-5 shrink-0 text-emerald-500" /> No videos waiting to be linked.

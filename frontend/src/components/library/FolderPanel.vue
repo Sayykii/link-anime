@@ -4,7 +4,7 @@ import { toast } from 'vue-sonner'
 import { ChevronRight, FolderOpen, Trash2 } from 'lucide-vue-next'
 import type { LibraryFolder, UnlinkPreview } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
-import { useApi } from '@/composables/useApi'
+import { ApiError, useApi } from '@/composables/useApi'
 import FolderMatchEditor from './FolderMatchEditor.vue'
 import { Button } from '@/components/ui/button'
 import FileSafetyWarning from '@/components/FileSafetyWarning.vue'
@@ -13,7 +13,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 
-const props = defineProps<{ folder: LibraryFolder }>()
+const props = defineProps<{ folder: LibraryFolder; readonly?: boolean }>()
 const emit = defineEmits<{ removed: [] }>()
 const api = useApi()
 const library = useLibraryStore()
@@ -38,19 +38,23 @@ async function confirm(path: string) {
 }
 
 async function unlink(force: boolean) {
-  if (removing.value || !preview.value) return
+  if (props.readonly || removing.value || !preview.value) return
   removing.value = true
   try {
-    const result = await api.unlink(target.value, force)
+    const result = await api.unlink(target.value, force, preview.value.revision)
     const message = `Removed ${result.linked} · Skipped ${result.skipped} · Failed ${result.failed}`
     if (result.failed || result.skipped) toast.warning(message)
     else toast.success(message)
     open.value = false
-    await library.fetchLocal()
-    if (library.shoko === 'ready') await library.updateFiles(true)
     emit('removed')
+    await library.folderChanged(true)
   } catch (e) {
     toast.error(e instanceof Error ? e.message : 'Unlink failed')
+    if (e instanceof ApiError && e.status === 409) {
+      open.value = false
+      library.expire()
+      await library.fetchLocal(true)
+    }
   } finally {
     removing.value = false
   }
@@ -64,7 +68,7 @@ async function unlink(force: boolean) {
       <code class="break-all text-xs">{{ folder.path }}</code>
     </div>
 
-    <FolderMatchEditor v-if="library.shoko === 'ready'" :path="folder.path" :movie="!('seasons' in folder)" />
+    <FolderMatchEditor v-if="library.shoko === 'ready' && !readonly && !library.mappingError" :path="folder.path" :movie="!('seasons' in folder)" />
 
     <div v-if="'seasons' in folder" class="divide-y">
       <details v-for="season in folder.seasons" :key="season.path" class="group py-2">
@@ -74,11 +78,11 @@ async function unlink(force: boolean) {
           <span v-if="library.matches[season.path]?.name" class="min-w-0 flex-1 truncate text-xs text-primary">{{ library.matches[season.path]?.name }}</span>
           <span class="shrink-0 text-xs text-muted-foreground">{{ season.episodes }} episode{{ season.episodes === 1 ? '' : 's' }}</span>
         </summary>
-        <FolderMatchEditor v-if="library.shoko === 'ready'" :path="season.path" :parent="folder.path" class="mt-2" />
+        <FolderMatchEditor v-if="library.shoko === 'ready' && !readonly && !library.mappingError" :path="season.path" :parent="folder.path" class="mt-2" />
         <ul class="max-h-60 space-y-2 overflow-auto p-2 text-xs">
           <li v-for="name in season.files" :key="name" class="wrap-anywhere">{{ name }}</li>
         </ul>
-        <Button size="sm" variant="ghost" class="text-destructive" @click="confirm(season.path)">
+        <Button v-if="!readonly" size="sm" variant="ghost" class="text-destructive" @click="confirm(season.path)">
           <Trash2 /> Unlink season {{ season.number }}
         </Button>
       </details>
@@ -89,7 +93,7 @@ async function unlink(force: boolean) {
         <li v-for="name in loose" :key="name" class="wrap-anywhere">{{ name }}</li>
       </ul>
     </details>
-    <Button variant="outline" class="text-destructive" @click="confirm(folder.path)">
+    <Button v-if="!readonly" variant="outline" class="text-destructive" @click="confirm(folder.path)">
       <Trash2 /> {{ 'seasons' in folder ? 'Unlink entire show' : 'Unlink movie' }}
     </Button>
 

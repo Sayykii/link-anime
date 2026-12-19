@@ -205,11 +205,12 @@ type RSSRule struct {
 type FileSafetyInfo struct {
 	Path  string `json:"path"`
 	Nlink uint64 `json:"nlink"` // hard link count
-	Safe  bool   `json:"safe"`  // true if nlink > 1 (original still exists)
+	Safe  bool   `json:"safe"`  // another copy remains when removing safe files
 }
 
 // UnlinkPreview summarizes what would happen if an unlink/undo proceeded.
 type UnlinkPreview struct {
+	Revision    string           `json:"revision,omitempty"`
 	SafeFiles   []FileSafetyInfo `json:"safeFiles"`
 	UnsafeFiles []FileSafetyInfo `json:"unsafeFiles"`
 	TotalFiles  int              `json:"totalFiles"`

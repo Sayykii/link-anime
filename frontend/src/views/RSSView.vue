@@ -57,13 +57,15 @@ const matches = ref<RSSMatch[]>([])
 const loading = ref(true)
 const polling = ref(false)
 const paused = ref(false)
+const statusKnown = ref(false)
+const overdue = ref(false)
 const route = useRoute()
 const activeTab = ref(route.query.tab === 'matches' ? 'matches' : 'rules')
 const transfers = useTransfers()
 const busy = ref(0)
 const needsReview = ref(false)
 const limit = ref(100)
-const progress = computed(() => new Map(transfers.torrents.map(t => [t.hash.toLowerCase(), transferLabel(t)])))
+const progress = computed(() => new Map((transfers.status === 'ready' ? transfers.torrents : []).map(t => [t.hash.toLowerCase(), transferLabel(t)])))
 const requiresAction = (m: RSSMatch) => m.status === 'pending' || m.status.endsWith('failed')
 const statusText: Record<RSSMatch['status'], string> = {
   legacy: 'Earlier match', pending: 'Awaiting approval', queued: 'Queued', downloading: 'In qBittorrent', complete: 'Downloaded',
@@ -73,6 +75,7 @@ const statusText: Record<RSSMatch['status'], string> = {
 const labels: Record<Decision['action'], string> = { queue: 'Queue', review: 'Review', skip: 'Skip' }
 const refreshMatches = useDebounceFn(() => loadData(false), 350)
 useWebSocket().on('rss_match', refreshMatches)
+useWebSocket().on('resync', refreshMatches)
 async function act(match: RSSMatch, action: 'approve' | 'dismiss' | 'retry') {
   busy.value = match.id
   try {
@@ -153,16 +156,20 @@ async function loadData(showLoader = true) {
   const current = ++request
   if (showLoader) loading.value = true
   try {
-    const [rulesData, matchesData, held] = await Promise.all([
+    const [rulesData, matchesData, feed] = await Promise.all([
       api.listRSSRules(),
       api.listRSSMatches(undefined, limit.value),
-      api.rssPaused().catch(() => paused.value),
+      api.rssStatus().catch(() => undefined),
     ])
     if (current !== request) return
     rules.value = rulesData
-    paused.value = held
+    statusKnown.value = !!feed && feed.status !== 'unavailable'
+    paused.value = !!feed?.paused
+    overdue.value = feed?.status === 'overdue'
     matches.value = matchesData
   } catch (err: any) {
+    if (current !== request) return
+    statusKnown.value = false
     toast.error('Failed to load RSS data', { description: err.message })
   } finally {
     if (current === request) loading.value = false
@@ -346,7 +353,7 @@ const categoryLabel: Record<string, string> = {
         </p>
       </div>
       <div class="flex gap-2">
-        <Button variant="outline" size="sm" :disabled="polling || paused" @click="pollNow">
+        <Button variant="outline" size="sm" :disabled="polling || paused || !statusKnown" @click="pollNow">
           <Loader2 v-if="polling" class="mr-2 h-4 w-4 animate-spin" />
           <RefreshCw v-else class="mr-2 h-4 w-4" />
           Poll Now
@@ -358,7 +365,13 @@ const categoryLabel: Record<string, string> = {
       </div>
     </div>
 
-    <p v-if="paused" role="status" class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
+    <p v-if="!loading && !statusKnown" role="alert" class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
+      Couldn’t verify RSS status. Saved results may be out of date. <button class="underline" @click="loadData()">Retry</button>
+    </p>
+    <p v-else-if="overdue" role="status" class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
+      An RSS check is overdue. <RouterLink class="underline" to="/system">Check system health</RouterLink>
+    </p>
+    <p v-else-if="paused" role="status" class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
       Automatic downloads and linking are paused after recovery. Review your rules and
       <RouterLink class="font-medium underline" to="/backups">resume RSS in Backups</RouterLink> when ready.
     </p>
