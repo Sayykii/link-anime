@@ -1,0 +1,47 @@
+name: link-anime
+services:
+  link-anime:
+    image: "${LINK_ANIME_REGISTRY:?Set LINK_ANIME_REGISTRY to your registry host}/link-anime:${LINK_ANIME_TAG:-latest}"
+    container_name: link-anime
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - type: bind
+        source: /opt/stacks/link-anime/data
+        target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/storage
+        target: /data
+        bind:
+          create_host_path: false
+    # Dockhand injects secrets through Compose interpolation, outside the .env file.
+    environment:
+      PUID: ${PUID:-977}
+      PGID: ${PGID:-988}
+      TZ: ${TZ:-Europe/Sofia}
+      LA_PASSWORD: ${LA_PASSWORD:?Keep the existing application password in the stack environment}
+      LA_DOWNLOAD_DIR: ${LA_DOWNLOAD_DIR:-/data/downloads/complete/anime}
+      LA_MEDIA_DIR: ${LA_MEDIA_DIR:-/data/media/anime}
+      LA_MOVIES_DIR: ${LA_MOVIES_DIR:-/data/media/anime-movies}
+      LA_QBIT_URL: ${LA_QBIT_URL:-}
+      LA_QBIT_USER: ${LA_QBIT_USER:-}
+      LA_QBIT_PASS: ${LA_QBIT_PASS:-}
+      LA_QBIT_CATEGORY: ${LA_QBIT_CATEGORY:-anime}
+      LA_SHOKO_URL: ${LA_SHOKO_URL:-}
+      LA_SHOKO_APIKEY: ${LA_SHOKO_APIKEY:-}
+      LA_NOTIFY_URL: ${LA_NOTIFY_URL:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    devices:
+      - "/dev/dri:/dev/dri"
+    group_add:
+      - "993"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8787/api/auth/check"]
+      interval: 1m
+      timeout: 5s
+      start_period: 15s
+      retries: 3

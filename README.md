@@ -88,6 +88,42 @@ docker compose up -d --build
 
 The app will be available at `http://localhost:8787`.
 
+### Private registry and Dockhand
+
+Use `compose.yaml` for local builds. For a server pulling prebuilt images, use
+`compose.prod.yaml` as a standalone stack. Publishing and deployment are separate.
+
+On the build machine, replace `registry.example.net` with the registry hostname
+and optional port. The Git setting is local to this checkout. You can also set
+`LINK_ANIME_REGISTRY` in the shell to override it.
+
+```bash
+docker login registry.example.net
+git config --local link-anime.registry registry.example.net
+./publish.sh --push-version
+```
+
+The script builds the committed `HEAD` for the local Docker platform. It starts
+the image without network access using temporary storage, then checks the HTTP
+endpoint and SQLite database. Run `./publish.sh` alone for a local test.
+`--push-version` publishes just the printed commit tag. `--push` publishes that
+tag and then updates `latest`. Neither command connects to the server over SSH.
+
+#### First deployment in [Dockhand](https://dockhand.pro/manual/)
+
+1. Select the target Docker environment. Pull `registry.example.net/link-anime:<commit-tag>` from the registry to verify access before changing the stack.
+2. Back up the current Compose file, environment settings and application data. Stop the app before a filesystem copy of the SQLite directory. Keep the existing image available for rollback.
+3. Use the existing `link-anime` project. If it is external, adopt it first when Dockhand can access its files. Avoid running two stacks against the same database. Verify the host paths, GPU device and group ID in `compose.prod.yaml` against your server.
+4. For a Git stack, select a branch containing `compose.prod.yaml` and set **Compose file path** to `compose.prod.yaml`. Leave **Build images on deploy** off. Review webhook and scheduled sync settings before the switch to avoid an unexpected rollout.
+5. Preserve the existing stack variables, including `LA_PASSWORD`. Set `LINK_ANIME_REGISTRY` to the registry hostname and `LINK_ANIME_TAG` to the image tag from the pull test. A version-only push leaves `latest` untouched. Mark credentials as Dockhand secrets and keep registry authentication in Dockhand's registry settings.
+6. When ready, redeploy with **Re-pull images** enabled for a Git stack or **Pull images** for a local stack. Verify the container becomes healthy, then check login, existing History entries, Shoko and qBittorrent. The health check only tests the local web endpoint.
+
+For later updates, choose another published commit tag or set `LINK_ANIME_TAG=latest`
+and use **Pull images** after `./publish.sh --push`. To roll back, select the
+previous commit tag and redeploy. Restore the matching data backup with the app
+stopped if a database change requires it. After switching, use Dockhand for this
+stack. The older `deploy.sh` runs the source-build Compose file.
+
 ### Configuration
 
 Copy `.env.example` to `.env` and edit:
