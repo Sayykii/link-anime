@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useAsyncState } from '@vueuse/core'
+import { useAsyncState, useTimestamp } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { useLibraryStore } from '@/stores/library'
 import { feedLabel, type Task } from '@/lib/system'
@@ -8,12 +8,13 @@ import { useTransfers } from '@/stores/transfers'
 import { ApiError, useApi } from '@/composables/useApi'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { formatSize, formatSpeed, formatEta, dashboardPosterUrl } from '@/lib/utils'
-import { groupDownloads, needsLink } from '@/lib/downloads'
+import { groupDownloads } from '@/lib/downloads'
+import { readyToLink, downloadId, hidden } from '@/lib/inbox'
 import type { DownloadItem } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
-import { ArrowRight, CalendarDays, CheckCircle, Clock, Download, FileVideo, FolderOpen, Layers, Link, RefreshCw, Tv } from 'lucide-vue-next'
+import { ArrowRight, CalendarDays, CheckCircle, Clock, Download, FileVideo, FolderOpen, Inbox, Layers, Link, RefreshCw, Tv } from 'lucide-vue-next'
 
 const api = useApi()
 const router = useRouter()
@@ -32,12 +33,17 @@ const { state: dashboard, error: shokoError, execute: readShoko } = useAsyncStat
 const { state: rules, error: rssError, execute: readRules } = useAsyncState(api.rssStatus, null, panel)
 const local = computed(() => localResult.value?.data)
 
-const { state: attention, execute: readAttention } = useAsyncState(() => api.activity(true, '', 0, 4), [], panel)
-on('rss_match', () => { readAttention(); readRules() })
+const { state: inbox, error: inboxError, execute: readInbox } = useAsyncState(api.inbox, null, panel)
+const { state: alerts, execute: readAttention } = useAsyncState(() => api.activity(true, '', 0, 12), [], panel)
+const attention = computed(() => alerts.value.filter(a => a.matchStatus !== 'pending' || !inbox.value || inboxError.value))
+const now = useTimestamp({ interval:30_000 })
+const approvals = computed(() => inbox.value?.pending.filter(m => !hidden(inbox.value?.marks['rss/' + m.id],now.value/1000)).length)
+on('rss_match', () => { readAttention(); readRules(); readInbox() })
 on('shoko_import', () => readAttention())
 on('shoko_verified', () => { readAttention(); readShoko() })
 
 function refresh() {
+  readInbox()
   readAttention()
   readDownloads()
   readStats()
@@ -52,12 +58,14 @@ on('tasks_changed', data => {
   if (task.status !== 'completed' && task.status !== 'failed') return
   if (task.kind === 'scan' || task.kind === 'rescan') { readStats(); readDownloads() }
   if (task.kind === 'sync') readShoko()
-  if (task.kind === 'recovery') { readRules(); readAttention() }
+  if (task.kind === 'recovery') { readRules(); readAttention(); readInbox() }
 })
 on('download_complete', () => readDownloads())
 on('autolink_complete', () => { readDownloads(); readHistory(); readStats() })
 
-const ready = computed(() => downloadError.value ? [] : (downloads.value ?? []).filter(needsLink))
+const checkingLinks = computed(() => ['offline','checking'].includes(transfers.status))
+const ready = computed(() => downloadError.value || checkingLinks.value ? [] : readyToLink(downloads.value ?? [],transfers.torrents)
+  .filter(item => !hidden(inbox.value?.marks[downloadId(item)],now.value/1000)))
 const groups = computed(() => groupDownloads(ready.value))
 const stats = computed(() => shokoOff.value ? undefined : dashboard.value?.stats)
 const missing = computed(() => stats.value?.MissingEpisodesCollecting)
@@ -127,6 +135,18 @@ function dateLabel(value?: string) {
         : stats ? 'Some Shoko sections are unavailable.' : local ? 'Shoko stats unavailable. Using the local library.' : 'Shoko stats unavailable.' }}
       <button class="ml-1 underline" @click="readShoko()">Retry</button>
     </p>
+    <RouterLink to="/activity?tab=inbox" class="group flex items-center gap-3 rounded-xl border bg-card px-4 py-3 hover:border-primary">
+      <Inbox class="size-5 shrink-0 text-primary" />
+      <div class="min-w-0 flex-1">
+        <h2 class="font-semibold group-hover:underline">Review inbox</h2>
+        <p class="text-xs leading-5 text-muted-foreground">
+          <span v-if="approvals != null && !inboxError">{{ approvals }} awaiting approval · </span>
+          <span v-if="downloads && !downloadError && !checkingLinks">{{ ready.length }} ready to link · </span>
+          Check matches and upgrades
+        </p>
+      </div>
+      <ArrowRight class="size-4 shrink-0 text-primary" />
+    </RouterLink>
     <section v-if="attention.length" class="rounded-xl border border-amber-500/40 bg-card p-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="font-semibold">Needs attention</h2>
@@ -155,14 +175,17 @@ function dateLabel(value?: string) {
         <section class="rounded-xl border bg-card">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
             <h2 class="flex items-center gap-2 font-semibold"><Link class="size-4 text-primary" /> Ready to link
-              <span v-if="downloads && !downloadError" class="text-muted-foreground">{{ ready.length }}</span>
+              <span v-if="downloads && !downloadError && !checkingLinks" class="text-muted-foreground">{{ ready.length }}</span>
             </h2>
             <RouterLink to="/downloads?tab=local&filter=unlinked" class="text-sm text-primary hover:underline">View downloads</RouterLink>
           </div>
           <p v-if="downloadError" role="alert" class="p-5 text-sm">Couldn’t verify downloads. <RouterLink class="mr-1 underline" to="/system">Check storage</RouterLink> <button class="underline" @click="readDownloads()">Retry</button></p>
           <Skeleton v-else-if="!downloads" class="m-4 h-16" />
+          <div v-else-if="checkingLinks" class="p-5 text-sm text-muted-foreground">
+            {{ transfers.status === 'checking' ? 'Checking active transfers…' : 'Waiting for qBittorrent to verify active downloads.' }}
+          </div>
           <div v-else-if="!ready.length" class="flex items-center gap-3 p-5 text-sm text-muted-foreground">
-            <CheckCircle class="size-5 shrink-0 text-emerald-500" /> No videos waiting to be linked.
+            <CheckCircle class="size-5 shrink-0 text-emerald-500" /> No open linking reminders.
           </div>
           <div v-else class="divide-y">
             <div v-for="group in groups.slice(0, 6)" :key="group.items[0]!.path" class="flex items-center gap-3 px-4 py-3">

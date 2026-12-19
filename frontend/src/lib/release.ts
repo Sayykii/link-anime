@@ -59,6 +59,15 @@ export function detectTitle(title: string) {
   return parseRelease([title], {})
 }
 
+function groupLabel(name: string) {
+  const leading = name.match(/^\s*\[([^\]]{1,72})\]/)?.[1]?.trim()
+  if (leading) return leading
+  // Only accept a trailing group immediately after an explicit media tag.
+  // Capturing the whole suffix avoids matching a shorter group by mistake.
+  const stem = name.trim().replace(/\.(?:mkv|mp4|avi|m4v|ts|webm)$/i, '')
+  return stem.match(/\b(?:[hx][. ]?26[45]|hevc|avc|av1|web[. -]?dl|webrip|bluray|bdrip|flac|aac|\d{3,4}p)-([a-z\d][a-z\d_-]{0,71})$/i)?.[1]
+}
+
 // Inference is field-specific. Never let a label like "Dual Audio" invent
 // two language names or a title tag overwrite measured media information.
 function parseRelease(names: string[], media: FileQuality) {
@@ -77,7 +86,7 @@ function parseRelease(names: string[], media: FileQuality) {
   const reported = media.source && media.source !== 'Other' ? sourcePatterns.find(([pattern]) => pattern.test(media.source!))?.[1] ?? media.source : undefined
   const source = reported === 'WEB' && (sourceTag === 'WEB-DL' || sourceTag === 'WEBRip')
     ? fromName('source', sourceTag) : reported || fromName('source', sourceTag)
-  const group = media.group || media.groupName || fromName('group', names.map(name => name.match(/^\s*\[([^\]]{1,72})\]/)?.[1]?.trim())
+  const group = media.group || media.groupName || fromName('group', names.map(groupLabel)
     .find(v => v && !height(v) && !/^(?:[a-f0-9]{8}|dual audio|movie|batch|complete|\d+|\d+[ -]?bit)$/i.test(v)
       && ![...sourcePatterns, ...codecPatterns].some(([re]) => re.test(v))))
   const audio = trackNames(media.audio)

@@ -127,7 +127,7 @@ useWebSocket().on('shoko_verified', () => load())
           <RouterLink :to="{ path: '/quality', query: { series: id } }" aria-label="Release quality"><BadgeCheck /><span class="hidden sm:inline">Quality</span></RouterLink>
         </Button>
         <Button v-if="series" variant="outline" size="sm" as-child>
-          <RouterLink :to="{ path: '/downloads', query: { tab: 'nyaa', q: series.Name } }" aria-label="Search Nyaa"><Search /><span class="hidden min-[380px]:inline">Search Nyaa</span></RouterLink>
+          <RouterLink :to="{ path: '/downloads', query: { tab: 'nyaa', q: series.Name, series: id } }" aria-label="Find releases"><Search /><span class="hidden min-[380px]:inline">Find releases</span></RouterLink>
         </Button>
         <Button size="icon-sm" variant="outline" aria-label="Refresh series" :disabled="refreshing" @click="load(true)">
           <RefreshCw :class="{ 'animate-spin': refreshing }" />

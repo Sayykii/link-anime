@@ -1,0 +1,118 @@
+import { expect, test } from 'bun:test'
+import { identify, parseIdentity, selectSeries, seriesTarget, queryTarget } from '../src/lib/identity'
+import { indexTransfers } from '../src/lib/episodes'
+import type { SeriesSummary, TorrentStatus } from '../src/lib/types'
+
+const show: SeriesSummary = {
+  id: 8,
+  name: 'Little Bay',
+  title: 'Komina',
+  aliases: ['小さな湾'],
+  total: 14,
+  local: 8,
+  missing: 6,
+  watched: 3,
+}
+const p = { ShowID: 1, SeasonNumber: 2, EpisodeNumber: 3 }
+const target = seriesTarget(show, { number: 15, type: 'Episode', placements: [p] })
+
+test('season placement and actual absolute number both work without guessing offsets', () => {
+  for (const name of [
+    '[Wave] Little Bay S02E03 [1080p]',
+    'Little.Bay.S02E03.1080p.mkv',
+    'Komina Season 2 - 03v2 [720p]',
+    '[A] 小さな湾 - 15 (WEB-DL)',
+    'Little Bay 2nd Season - 03 [1080p]',
+    'Little Bay - 015v2 [HEVC]',
+  ]) {
+    expect(identify(name, target).kind, name).toBe('match')
+  }
+  expect(identify('Little Bay S01E03', target).kind).toBe('wrong')
+  expect(identify('Little Bay S02E15', target).kind).toBe('wrong')
+  expect(identify('Little Bay - 03', target).kind).toBe('ambiguous')
+  expect(identify('Little Bay - 16', target).kind).toBe('wrong')
+  expect(identify('Little Bay Cruise S02E03', target).kind).toBe('wrong')
+  expect(identify('Little Bay Special 15', target).kind).toBe('wrong')
+})
+
+test('incomplete placement evidence never guesses a later season', () => {
+  const multiple = seriesTarget(show, { number: 15, placements: [p, { ...p, EpisodeNumber: 4 }] })
+  expect(identify('Little Bay S02E03', multiple).kind).toBe('ambiguous')
+  expect(identify('Little Bay - 15', multiple).kind).toBe('match')
+  const later = seriesTarget(show, { number: 3, placements: [p] })
+  expect(identify('Little Bay - 03', later).kind).toBe('ambiguous')
+  expect(identify('Little Bay S02E03', seriesTarget(show, { number: 3 })).kind).toBe('ambiguous')
+  expect(identify('Little Bay - 15', queryTarget('Little Bay S02E03')).kind).toBe('ambiguous')
+  expect(identify('Little Bay S02E03', queryTarget('Little Bay S02E03')).kind).toBe('match')
+})
+
+test('packs and unclear titles never masquerade as an individual episode', () => {
+  for (const suffix of [
+    'S02E03-12',
+    'S02E03~E05',
+    'S02E03+04',
+    'S02E03E04',
+    'S02E03 & S02E04',
+    '[01–12]',
+    'S02 Complete',
+    'Season 2 [BD]',
+    '- 01 - 15 [1080p]',
+    'Batch [1080p]',
+    'S01-S03',
+  ]) {
+    expect(identify('Little Bay ' + suffix, target).kind, suffix).toBe('pack')
+  }
+  for (const suffix of ['[2026]', '- 15.5 [WEB]', '- 1080p', '[HEVC]', '15 [BD]', '- 15 (Special)']) {
+    expect(identify('Little Bay ' + suffix, target).kind, suffix).not.toBe('match')
+  }
+  expect(identify('Little Bay S01E01-12', target).kind).toBe('wrong')
+  expect(identify('Little Bay Special 3', seriesTarget(show, { type: 'Special', number: 3 })).kind).toBe('match')
+  expect(identify('Little Bay - 03', seriesTarget(show, { type: 'Special', number: 3 })).kind).toBe('wrong')
+  expect(identify('Little Bay [BD 1080p]', seriesTarget({ ...show, type: 'Movie' })).kind).toBe('match')
+  expect(identify('Little Bay S01E01', seriesTarget({ ...show, type: 'Movie' })).kind).toBe('wrong')
+})
+
+test('an editable query binds to just one exact series and does not confuse a year or numbered title with an episode', () => {
+  expect(selectSeries('Komina S02E03', [show])).toEqual(show)
+  expect(selectSeries('Little Bay 15', [show])).toEqual(show)
+  expect(selectSeries('Little Bay 15', [show, { ...show, id: 9 }])).toBeUndefined()
+  expect(selectSeries('Bay', [show])).toBeUndefined()
+  expect(queryTarget('Little Bay 2026').number).toBeUndefined()
+  expect(queryTarget('Little Bay 1080p').number).toBeUndefined()
+  expect(queryTarget('District 13', { ...show, name: 'District 13' }).number).toBeUndefined()
+  expect(queryTarget('District 13 - 05', { ...show, name: 'District 13' }).number).toBe(5)
+  expect(parseIdentity('86 - 05 [WEB]').name).toBe('86')
+})
+
+test('a later season without a distinct absolute number needs explicit evidence in transfer status', () => {
+  const item = { name: '[Wave] Little Bay - 03 [1080p]', hash: 'a' } as TorrentStatus
+  const find = indexTransfers([item])
+  expect(find('Little Bay', 3, undefined, p)).toBeUndefined()
+  expect(find('Little Bay', 3)).toBe(item)
+  expect(indexTransfers([{ ...item, name: 'Little Bay S02E03+04' }])('Little Bay', 3, undefined, p)).toBeUndefined()
+})
+
+test('an ambiguous mapping or missing Shoko number cannot be promoted by an unrelated season or a credit', () => {
+  expect(identify('Little Bay S02E03 NCOP', target).kind).not.toBe('match')
+  expect(identify('Little Bay S02E03 - 04', target).kind).not.toBe('match')
+  expect(identify('Little Bay S02E03 [Season 1]', target).kind).not.toBe('match')
+  expect(identify('Little Bay S02E03 - Preview', target).kind).not.toBe('match')
+  expect(identify('Little Bay Special 3', seriesTarget(show, { type: 'Credits', number: 3 })).kind).not.toBe('match')
+  expect(identify('Little Bay S02E03', seriesTarget(show, { type: 'Episode' })).kind).toBe('ambiguous')
+})
+
+test('explicit seasons disambiguate catalog aliases and never inherit preferences from a different season', () => {
+  const sequel = { ...show, id: 9, name: 'Little Bay Season 2', aliases: ['Little Bay'], title: undefined }
+  const third = { ...show, id: 10, name: 'Little Bay 3rd Season', aliases: [], title: undefined }
+  expect(selectSeries('Little Bay S02E03', [show, sequel, third])?.id).toBe(9)
+  expect(selectSeries('Little Bay S03E02', [show, sequel, third])?.id).toBe(10)
+  expect(selectSeries('Little Bay S02E03', [third])).toBeUndefined()
+  expect(selectSeries('Little Bay - 03', [show, sequel])).toBeUndefined()
+  expect(identify('Little Bay S01E03', seriesTarget(sequel)).kind).toBe('wrong')
+})
+
+test('credits, previews and conflicting seasons do not appear as regular episode downloads', () => {
+  for (const name of ['Little Bay S02E03 NCOP', 'Little Bay Season 1 S02E03', 'Little Bay S02E03 (Preview)']) {
+    expect(indexTransfers([{ name, hash: 'd' } as TorrentStatus])('Little Bay', 15, undefined, p), name).toBeUndefined()
+  }
+})

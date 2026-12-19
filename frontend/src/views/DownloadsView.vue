@@ -7,7 +7,7 @@ import { useTransfers } from '@/stores/transfers'
 import LocalDownloads from '@/components/LocalDownloads.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { formatSize, formatSpeed, formatEta } from '@/lib/utils'
-import type { TorrentStatus, NyaaResult } from '@/lib/types'
+import type { TorrentStatus } from '@/lib/types'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -22,13 +22,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import ReleaseSearch from '@/components/discovery/ReleaseSearch.vue'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -73,13 +67,6 @@ const activeTab = usePersistedRef('downloads:tab', 'local')
 watch(() => route.query.tab, tab => {
   if (tab === 'local' || tab === 'torrents' || tab === 'nyaa') activeTab.value = tab
 }, { immediate: true })
-
-// Nyaa search
-const nyaaQuery = ref('')
-const nyaaResults = ref<NyaaResult[]>([])
-const searchingNyaa = ref(false)
-const nyaaFilter = ref('all')
-const searched = ref(false)
 
 // Magnet link input
 const magnetLink = ref('')
@@ -144,56 +131,6 @@ const filteredTorrents = computed(() => {
   }
   return sorted
 })
-
-const filteredNyaaResults = computed(() => {
-  if (!searchQuery.value) return nyaaResults.value
-  return nyaaResults.value.filter(r => matchesFilter(r.title, searchQuery.value))
-})
-
-let searchRequest = 0
-async function searchNyaa() {
-  if (!nyaaQuery.value) return
-  const current = ++searchRequest
-  searchingNyaa.value = true
-  nyaaResults.value = []
-  searched.value = false
-  try {
-    const results = await api.searchNyaa(nyaaQuery.value, nyaaFilter.value === 'all' ? undefined : nyaaFilter.value)
-    if (current !== searchRequest) return
-    nyaaResults.value = results
-    searched.value = true
-  } catch (e: unknown) {
-    toast.error(e instanceof Error ? e.message : 'Nyaa search failed')
-  } finally {
-    if (current === searchRequest) searchingNyaa.value = false
-  }
-}
-
-watch(() => route.query.q, q => {
-  if (typeof q === 'string' && q.trim() && route.query.tab === 'nyaa') {
-    nyaaQuery.value = q
-    searchNyaa()
-  }
-}, { immediate: true })
-
-const submitting = ref(new Set<string>())
-function alreadyAdded(result: NyaaResult) {
-  return submitting.value.has(result.magnet) || torrents.value.some(t =>
-    result.infoHash ? t.hash.toLowerCase() === result.infoHash.toLowerCase() : t.name === result.title)
-}
-
-async function addTorrent(result: NyaaResult) {
-  if (alreadyAdded(result)) return
-  submitting.value.add(result.magnet)
-  try {
-    await api.addQbitTorrent(result.magnet, undefined, result.infoHash, result.title)
-    toast.success('Submitted to qBittorrent')
-    await transfers.refresh()
-  } catch (e: unknown) {
-    toast.error(e instanceof Error ? e.message : 'Failed to add torrent')
-    submitting.value.delete(result.magnet)
-  }
-}
 
 const busy = ref(new Set<string>())
 function canResume(t: TorrentStatus) {
@@ -286,7 +223,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
   <div class="space-y-6">
     <div>
       <h1 class="font-display text-3xl tracking-wider uppercase">Downloads</h1>
-      <p class="text-muted-foreground text-sm mt-1">Manage downloads, search Nyaa, and monitor torrents</p>
+      <p v-if="activeTab !== 'nyaa'" class="text-muted-foreground text-sm mt-1">Manage downloads, search Nyaa, and monitor torrents</p>
     </div>
 
     <Tabs v-model="activeTab">
@@ -314,7 +251,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
           </TabsList>
 
           <!-- Global filter input -->
-          <div class="relative min-w-0 flex-1 max-w-sm">
+          <div v-if="activeTab !== 'nyaa'" class="relative min-w-0 flex-1 max-w-sm">
             <Search class="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
               v-model="searchQuery"
@@ -522,108 +459,12 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
         </Card>
       </TabsContent>
 
-      <!-- Nyaa search -->
-      <TabsContent value="nyaa">
-        <Card glass>
-          <CardHeader>
-            <CardTitle>Search Nyaa</CardTitle>
-            <CardDescription>Find anime torrents on Nyaa.si</CardDescription>
-          </CardHeader>
-          <CardContent class="space-y-4">
-            <p v-if="transfers.status === 'unconfigured'" class="text-sm text-muted-foreground">
-              <RouterLink class="text-primary underline" to="/settings">Connect qBittorrent</RouterLink> to add search results.
-            </p>
-            <form @submit.prevent="searchNyaa" class="flex flex-col sm:flex-row gap-2">
-              <Input v-model="nyaaQuery" placeholder="Search anime..." class="flex-1" />
-              <Select v-model="nyaaFilter">
-                <SelectTrigger class="w-full sm:w-40">
-                  <SelectValue placeholder="All" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All</SelectItem>
-                  <SelectItem value="trusted">Trusted</SelectItem>
-                  <SelectItem value="noremakes">No Remakes</SelectItem>
-                </SelectContent>
-              </Select>
-              <Button type="submit" :disabled="searchingNyaa || !nyaaQuery" class="gap-2">
-                <Loader2 v-if="searchingNyaa" class="h-4 w-4 animate-spin" />
-                <Search v-else class="h-4 w-4" />
-                Search
-              </Button>
-            </form>
-
-            <!-- Desktop table -->
-            <div v-if="filteredNyaaResults.length" class="hidden md:block">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Title</TableHead>
-                    <TableHead class="w-20">Size</TableHead>
-                    <TableHead class="w-16">S/L</TableHead>
-                    <TableHead class="w-24"></TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <TableRow v-for="(r, i) in filteredNyaaResults" :key="i">
-                    <TableCell class="font-medium max-w-md truncate">{{ r.title }}</TableCell>
-                    <TableCell class="text-xs whitespace-nowrap">{{ r.size }}</TableCell>
-                    <TableCell class="text-xs">
-                      <span class="text-green-600">{{ r.seeders }}</span>/<span class="text-red-500">{{ r.leechers }}</span>
-                    </TableCell>
-                    <TableCell>
-                      <Button size="sm" variant="outline" :disabled="transfers.status === 'unconfigured' || alreadyAdded(r)" @click="addTorrent(r)" class="gap-1">
-                        <Download class="h-3 w-3" />
-                        {{ alreadyAdded(r) ? 'In qBittorrent' : 'Add' }}
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
-            </div>
-
-            <!-- Mobile stacked layout -->
-            <div v-if="filteredNyaaResults.length" class="md:hidden space-y-3">
-              <div
-                v-for="(r, i) in filteredNyaaResults"
-                :key="'m-' + i"
-                class="rounded-lg border p-3 space-y-2"
-              >
-                <div class="font-medium text-sm leading-tight wrap-anywhere">{{ r.title }}</div>
-                <div class="flex items-center justify-between">
-                  <div class="flex items-center gap-3 text-xs text-muted-foreground">
-                    <span>{{ r.size }}</span>
-                    <span>
-                      <span class="text-green-600">{{ r.seeders }}</span>/<span class="text-red-500">{{ r.leechers }}</span>
-                    </span>
-                  </div>
-                  <Button size="sm" variant="outline" :disabled="transfers.status === 'unconfigured' || alreadyAdded(r)" @click="addTorrent(r)" class="gap-1">
-                    <Download class="h-3 w-3" />
-                    {{ alreadyAdded(r) ? 'In qBittorrent' : 'Add' }}
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            <EmptyState
-              v-if="!nyaaResults.length && !searchingNyaa && searched"
-              :icon="Search"
-              heading="No results found"
-              description="Try different search terms or filters"
-            />
-            <EmptyState
-              v-if="!nyaaResults.length && !searchingNyaa && !searched"
-              :icon="Search"
-              heading="Search for anime"
-              description="Enter a search query above to find torrents on Nyaa"
-            />
-            <EmptyState
-              v-if="nyaaResults.length && !filteredNyaaResults.length && searchQuery"
-              :icon="Search"
-              :heading="`No results for &quot;${searchQuery}&quot;`"
-              action-label="Clear filter"
-              action-variant="outline"
-              @action="searchQuery = ''"
-            />
+      <TabsContent value="nyaa" class="min-w-0">
+        <Card class="min-w-0 py-4">
+          <CardContent class="min-w-0 px-3 sm:px-5">
+            <ReleaseSearch :key="route.fullPath" :initial-query="typeof route.query.q === 'string' ? route.query.q : undefined"
+              :series-id="Number(route.query.series) || undefined" :episode-id="Number(route.query.episode) || undefined"
+              @clear="router.replace({path:'/downloads', query:{tab:'nyaa'}})" />
           </CardContent>
         </Card>
       </TabsContent>

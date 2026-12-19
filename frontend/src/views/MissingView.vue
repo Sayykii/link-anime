@@ -25,7 +25,7 @@ const error = ref('')
 const states = ['Missing', 'Downloading', 'Upcoming', 'Undated', 'Unidentified'] as const
 const tab = ref<typeof states[number]>(states.find(name => name.toLowerCase() === route.query.tab) ?? 'Missing')
 const filesTab = computed(() => tab.value === 'Unidentified')
-const search = ref('')
+const search = ref(typeof route.query.q === 'string' ? route.query.q : '')
 const query = computed(() => search.value.toLowerCase().trim())
 const seriesId = ref(Number(route.query.series) || 0)
 const limit = ref(60)
@@ -163,7 +163,7 @@ on('shoko_verified', resync)
                 <Download class="size-4" /> {{ transferLabel(episode.torrent) }}
               </RouterLink>
               <Button v-if="tab !== 'Upcoming'" size="sm" variant="outline" as-child>
-                <RouterLink :to="group.movie ? { path: '/downloads', query: { tab: 'nyaa', q: group.name } } : episodeSearch(group.name, episode.number, episode.position)"><Search /> Search Nyaa</RouterLink>
+                <RouterLink :to="{ path:'/downloads', query:{ tab:'nyaa', q:group.movie ? group.name : episodeSearch(group.name, episode.number, episode.position).query.q, series:group.id, episode:episode.id } }"><Search /> Find episode</RouterLink>
               </Button>
             </div>
           </div>

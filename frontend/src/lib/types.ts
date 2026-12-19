@@ -113,6 +113,8 @@ export interface TorrentStatus {
   ratio: number
 }
 
+export type TransferMatches = Record<string, Pick<TorrentStatus, 'state' | 'progress'>>
+
 export interface NyaaResult {
   infoHash?: string
   title: string
@@ -156,6 +158,7 @@ export interface RSSRule {
 }
 
 export interface RSSMatch {
+  ambiguous?: boolean
   id: number
   ruleId: number
   title: string
@@ -334,6 +337,7 @@ export interface ShokoDashboard {
 }
 
 export interface SeriesSummary {
+  anidb?: number
   aliases?: string[]
   id: number
   name: string
@@ -540,3 +544,33 @@ export interface ImportState {
   progress: number | null
   lastRunAt: string | null
 }
+
+export interface SeaPick {
+  anilist: number
+  nyaa?: number
+  hash: string
+  group: string
+  best: boolean
+  dual: boolean
+  tags?: string[]
+}
+export interface GuideStatus {
+  available: boolean
+  updated: number
+  stale: boolean
+  failed: boolean
+}
+export interface Guides {
+  anilist?: number
+  series?: { picks: SeaPick[]; unmuxed: boolean; incomplete: boolean }
+  sources: Record<string, GuideStatus>
+  tiers: { web: Record<string, number> | null; bd: Record<string, number> | null; labels?: Record<string, string> | null }
+  matches: Record<string, SeaPick[]>
+  refreshing: boolean
+}
+
+export interface ReviewInbox {
+  pending: RSSMatch[]
+  marks: Record<string, number>
+}
+export type InboxAction = 'snooze' | 'dismiss' | 'restore'

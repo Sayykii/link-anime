@@ -10,10 +10,11 @@ import { formatSize } from '@/lib/utils'
 import { fileLabels } from '@/lib/history'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import UpgradeSearch from './UpgradeSearch.vue'
+import type { Guides, SeriesSummary } from '@/lib/types'
+import ReleaseSearch from '@/components/discovery/ReleaseSearch.vue'
 import ReleaseTable from './ReleaseTable.vue'
 
-const props = defineProps<{ entry: QualityEpisode; search?: boolean }>()
+const props = defineProps<{ entry: QualityEpisode; search?: boolean; series?: SeriesSummary; guides?: Guides }>()
 const emit = defineEmits<{ close: [] }>()
 const api = useApi()
 const library = useLibraryStore()
@@ -93,11 +94,11 @@ async function unlink() {
             <Button variant="destructive" :disabled="busy" @click="unlink"><Loader2 v-if="busy" class="animate-spin" />Confirm unlink</Button>
           </div>
         </template>
-        <UpgradeSearch v-else-if="search" v-model:busy="busy" :entry="entry" @step="scrollToTop" @back="search = false" />
+        <ReleaseSearch v-else-if="search" :series="series" v-model:busy="busy" :entry="entry" @step="scrollToTop" @back="search = false" />
         <template v-else>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="font-semibold">{{ versions.length === 1 ? 'Release details' : versions.length + ' releases' }}</h3>
-            <Button size="sm" :disabled="busy" @click="search = true"><Search /> Search Nyaa</Button>
+            <Button size="sm" :disabled="busy" @click="search = true"><Search /> Find releases</Button>
           </div>
           <div v-if="versions.length > 2" class="grid min-w-0 gap-2 sm:grid-cols-2">
             <select v-model="active" aria-label="Release A" class="filter-select min-w-0 max-w-full" :disabled="busy">
@@ -122,7 +123,7 @@ async function unlink() {
               </div>
             </details>
           </div>
-          <ReleaseTable :columns="columns" :profile="entry.profile" />
+          <ReleaseTable :columns="columns" :profile="entry.profile" :guides="guides" />
           <div v-if="versions.length > 1" class="space-y-3">
             <p class="text-xs text-muted-foreground">Choose a preferred release or keep all versions. Saving a choice leaves every file in place.</p>
             <div class="flex flex-wrap gap-2">

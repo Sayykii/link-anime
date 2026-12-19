@@ -2,16 +2,18 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useDebounceFn, useIntervalFn } from '@vueuse/core'
-import { ArrowUpRight, Check, CircleAlert, DatabaseBackup, Download, History, Link, Loader2, RefreshCw, Rss, Tv } from 'lucide-vue-next'
+import { ArrowUpRight, Check, CircleAlert, DatabaseBackup, Download, History, Inbox, Link, Loader2, RefreshCw, Rss, Tv } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import { useApi } from '@/composables/useApi'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { Button } from '@/components/ui/button'
 import type { Activity } from '@/lib/types'
+import ReviewInbox from '@/components/discovery/ReviewInbox.vue'
 import ShokoReview from '@/components/ShokoReview.vue'
 
 const api = useApi()
 const route = useRoute()
+const inbox = computed(() => route.query.tab === 'inbox')
 const review = computed(() => route.query.tab === 'shoko')
 const attention = ref(route.query.attention === 'true')
 const kind = ref('')
@@ -24,7 +26,7 @@ const labels: Record<string, string> = { downloads: 'Downloads', rss: 'RSS', lin
 let request = 0
 
 async function load(append = false) {
-  if (review.value) return
+  if (review.value || inbox.value) return
   const current = ++request
   loading.value = true
   try {
@@ -61,23 +63,25 @@ async function dismiss(id: number) {
     await load()
   } catch { toast.error('Couldn’t dismiss this alert') }
 }
-watch([review, attention, kind], () => { events.value = []; load() }, { immediate: true })
+watch([review, inbox, attention, kind], () => { events.value = []; load() }, { immediate: true })
 const refresh = useDebounceFn(() => { if (!loading.value && events.value.length <= 50) load() }, 600)
 const socket = useWebSocket()
 for (const event of ['resync', 'rss_match', 'download_complete', 'link:complete', 'shoko_import', 'shoko_verified']) socket.on(event, refresh)
-useIntervalFn(() => { if (!document.hidden && !review.value) refresh() }, 30000)
+useIntervalFn(() => { if (!document.hidden && !review.value && !inbox.value) refresh() }, 30000)
 </script>
 
 <template>
   <div class="mx-auto max-w-6xl space-y-5">
     <header class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="text-3xl">Activity</h1>
-      <div class="flex items-center gap-1">
-        <Button size="sm" :variant="review ? 'ghost' : 'secondary'" as-child><RouterLink to="/activity"><History /> Timeline</RouterLink></Button>
+      <div class="flex flex-wrap items-center gap-1 max-[380px]:[&>a]:text-xs max-[380px]:[&_svg]:hidden">
+        <Button size="sm" :variant="inbox ? 'secondary' : 'ghost'" as-child><RouterLink to="/activity?tab=inbox"><Inbox /> Inbox</RouterLink></Button>
+        <Button size="sm" :variant="review || inbox ? 'ghost' : 'secondary'" as-child><RouterLink to="/activity"><History /> Timeline</RouterLink></Button>
         <Button size="sm" :variant="review ? 'secondary' : 'ghost'" as-child><RouterLink to="/activity?tab=shoko"><Tv /> Shoko review</RouterLink></Button>
       </div>
     </header>
-    <ShokoReview v-if="review" />
+    <ReviewInbox v-if="inbox" />
+    <ShokoReview v-else-if="review" />
     <template v-else>
       <div class="flex flex-wrap items-center gap-3 text-sm">
         <select v-model="kind" aria-label="Filter activity" class="filter-select">

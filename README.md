@@ -14,6 +14,7 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 - **Link wizard** suggests existing folders, previews a batch of downloads and lets you correct each destination
 - **Library** lets you browse posters or a list, search alternate titles, compare season coverage and inspect the files behind an episode
 - **Release quality** compares alternate versions, saves your preferences and suggests upgrades for manual review
+- **Release discovery** ranks Nyaa results using your preferences, SeaDex picks and TRaSH group tiers, with checks for existing copies
 - **Hardlink safety** — warns before removing files that are the last remaining copy (nlink=1)
 - **History** groups links by batch and lets you undo a whole batch or individual files
 - **Repair center** compares local hardlinks and Shoko matches, previews individual repairs and lets you undo local changes
@@ -21,7 +22,7 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 - **qBittorrent integration** shows live progress, pause and resume controls, stalled downloads and errors
 - **RSS Watch** previews ranked releases and supports approval before downloading, automatic linking and retries
 - **Shoko review** tracks imports, checks file recognition and lets you correct single-episode assignments
-- **Activity** records downloads, RSS decisions, links and Shoko jobs, with unresolved alerts on the dashboard
+- **Activity** combines a review inbox with a timeline of downloads, RSS decisions, links and Shoko jobs
 - **Tasks** tracks scans, Shoko syncs, backups and checks even when you close the browser
 - **System health** checks integrations, storage, RSS and recovery status and offers a diagnostic report
 - **Backups** saves verified SQLite copies, exports portable preferences and lets you preview, restore and roll back from a phone
@@ -76,15 +77,39 @@ Open **Release quality** in the sidebar or from a Library title. **All** groups 
 1. **Global preferences** starts with a 1080p minimum and accepts any group, codec, source or language. Choose **Any resolution** to disable the minimum. List preferred groups in order, choose any acceptable codecs and sources, and enter every required audio language. The dual audio setting requires at least two languages.
 2. Select an anime and edit its preferences to save a separate profile. **Use global preferences** removes that override. Changing profiles leaves RSS rules, downloads and library files untouched.
 3. **Duplicates → Compare** shows two versions side by side. Pick A or B, or keep all versions. A saved choice clears the duplicate reminder for that set of releases. Clear the choice to review it again. A new version also reopens the review.
-4. **Upgrades** explains why every known version of an episode falls short. **Search Nyaa** opens an editable search. Compare the result against your current copy and verify the episode and any batch contents. Only **Confirm download** submits the torrent to qBittorrent. Use **Link** to review its destination separately after completion.
+4. **Upgrades** explains why every known version of an episode falls short. **Find upgrade** opens an editable search. Compare the result against your current copy and verify the episode and any batch contents. Only **Confirm download** submits a search result to qBittorrent. Use **Link** to review its destination separately after completion.
 
 Choosing a preferred version keeps all files. **Review unlink** is a separate, optional action for two tracked hardlinks, each assigned to one episode at a single location. Check the paths before confirming. The app verifies the saved choice, Shoko assignments and both links again. It removes only the selected library link and keeps both downloads. Shoko may still list the old path until its next scan. Use **Link** to add the download back.
+
+### Searching and ranking releases
+
+Start with **Library → Find releases**, **Missing episodes → Find episode**, **Release quality → Find upgrade** or **Downloads → Nyaa**. A search opened from an episode keeps the selected Shoko episode as you edit the query. Use the suggested searches to try the series title or an alternate episode number. Clear the selection in Downloads to start a different search.
+
+1. Check the series and profile above the results. An exact series match can use its saved preferences. A search with no unique catalog match uses global preferences. When the supplied season and absolute episode numbers differ, link-anime checks each against the corresponding Shoko data and never guesses a season offset.
+2. **Best match** requires a matching title and episode or series, reported seeders, satisfied preferences and no unresolved duplicate or identity warnings. For an existing verified episode it also requires a known improvement. If multiple results qualify, your ordered groups come first, followed by SeaDex Best and Alternative, source-specific group tiers, seeders and original Nyaa order. The winning row explains the deciding factor. You can also sort by seeders or Nyaa order.
+3. Use the filter button to narrow results by group, quality text, packs, SeaDex picks or releases that need review. The Nyaa upload filter takes effect on the next search. Results with unknown groups remain available.
+4. **Review** or **Compare** shows measured and estimated details, missing information and any trade-offs. Use **View on Nyaa** to check the file list when available. Confirming a pack submits the entire torrent. Search leaves current files, links, preferred versions and RSS settings in place.
+
+An exact torrent hash already in qBittorrent blocks another submission across categories. A pending RSS match opens its approval dialog. Similar episode names, local downloads awaiting a link and uncertain Shoko copies produce warnings you can review manually. If qBittorrent is offline you can browse and compare while the download button is disabled.
+
+### Release guides
+
+Open **Release guides** in Release quality or Nyaa. Select a series to see available picks and use **Browse group tiers** to look up groups by source. Each source shows its own update time and availability.
+
+- [SeaDex](https://seadex.moe/about/) provides title-specific release choices. A **SeaDex Best** or **SeaDex Alternative** badge on a result requires an exact public Nyaa torrent hash. A group name alone cannot identify a release. Check the listed tags and episode coverage, particularly for packs, incomplete entries and releases that need assembly.
+- [Fribb anime-lists](https://github.com/Fribb/anime-lists) maps Shoko's AniDB ID to SeaDex's AniList ID locally. Conflicting mappings are skipped. Some titles have no public entry. An exact, unique torrent match can still show its SeaDex source.
+- [TRaSH Guides](https://trash-guides.info/Sonarr/sonarr-setup-quality-profiles-anime/) supplies the group names in eight disc tiers and six web tiers. Tier 1 is highest within each source. The app matches literal names and a known source, using the BD list for Blu-ray and DVD and the WEB list for web releases. It does not execute remote matching expressions.
+- [The Wiki's quality guide](https://thewiki.moe/guides/quality/) offers additional context for airing releases and subtitle choices.
+
+The server reads public metadata in bulk from `seadex.moe` and `raw.githubusercontent.com`. It checks for missing or day-old data at startup and hourly. **Refresh guides** requests an early update. A failed provider keeps its last successful copy in `guides-v1-*.json` in the data directory. These files are disposable caches outside the SQLite backup. A new installation can search while the first update runs.
+
+Your library, chosen groups and torrent hashes stay out of requests to these guide providers. Nyaa receives your search query when you search. The configured qBittorrent server receives candidate hashes for duplicate checks. External links open in your browser. Guide refreshes never submit downloads or modify RSS rules. To test the three public data sources during development, run `LA_TEST_PUBLIC_GUIDES=1 go test -count=1 -run TestLiveSources ./internal/rankings`.
 
 ## Finding and tracking episodes
 
 Open **Missing episodes** to see regular episodes without a local file in Shoko. The Missing tab requires a full air date on or before today. Future dates appear under Upcoming. Missing or incomplete dates appear under Undated. **Downloading** groups likely qBittorrent matches by title and episode number, with separate progress, paused, stalled and completed labels. A match is a hint. Check Downloads if a release has an unusual name. **Unidentified** lists files to check before getting another copy, including files with no known series.
 
-**Search Nyaa** opens an editable search. Review the results before choosing **Add**. Use the torrent menu in Downloads to pause or resume a transfer.
+**Find episode** opens the same ranked search with the episode selected. Review the results before choosing **Confirm download**. Use the torrent menu in Downloads to pause or resume a transfer.
 
 ### RSS Watch
 
@@ -92,9 +117,13 @@ New rules created in the app require approval by default. Existing rules keep th
 
 Use **Test Query** to preview decisions without submitting a torrent. **Poll Now** runs enabled rules and can start downloads. Review or dismiss pending releases under **Matches**. Releases without a clear episode number require review and manual linking. Approving a download and enabling automatic linking are separate choices.
 
+An unavailable or unexpectedly replaced library root stops the duplicate check. A new season folder under a healthy root is allowed. RSS checks storage again before submission, including approvals and retries. When configured, qBittorrent must respond to the transfer check. Ambiguous episode numbers, previews and multi-episode releases go to review. Check **System health** if a feed cannot verify storage or downloads.
+
 The app follows the configured qBittorrent category and tracks a release by torrent hash, using a submission tag when the feed provides no hash. It checks unfinished transfers after restart. A successful submission is marked queued until qBittorrent reports progress. Earlier submissions without reliable IDs remain available for manual review and are never replayed on upgrade.
 
 ### Activity and Shoko review
+
+Open **Review inbox** on the Dashboard or choose **Activity → Inbox** for pending RSS approvals, ambiguous matches, local videos awaiting links and possible quality upgrades. Open a row to review the next action. **Snooze** hides a reminder for 24 hours. **Dismiss** hides it until restored under **Hidden** or until the underlying evidence changes. Both actions leave RSS decisions, files and transfers unchanged. Use **RSS Watch → Matches** to decline a release.
 
 Use **Activity → Timeline** for alerts and retries. Dismissing an alert leaves the underlying match or transfer unchanged. Use **Activity → Shoko review** to check import progress and episode matches. An idle job alone does not establish that a file was recognized.
 

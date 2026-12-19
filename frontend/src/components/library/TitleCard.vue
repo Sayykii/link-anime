@@ -80,7 +80,7 @@ function open(files = false) {
           <FolderOpen /> <span class="truncate">{{ folders.length === 1 ? 'Manage folder' : folder.name }}</span>
         </DropdownMenuItem>
         <DropdownMenuItem v-if="series?.missing" class="py-2.5" @select="router.push({ path: '/missing', query: { series: series.id } })"><ListVideo /> Missing episodes</DropdownMenuItem>
-        <DropdownMenuItem class="py-2.5" @select="router.push({ path: '/downloads', query: { tab: 'nyaa', q: title } })"><Search /> Search Nyaa</DropdownMenuItem>
+        <DropdownMenuItem class="py-2.5" @select="router.push({ path: '/downloads', query: { tab: 'nyaa', q: title, series: series?.id } })"><Search /> Find releases</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   </article>

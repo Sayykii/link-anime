@@ -3,6 +3,7 @@ import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowUpRight, Check, ChevronRight, CircleCheck, Layers, Loader2, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-vue-next'
 import { useApi } from '@/composables/useApi'
+import { useGuides } from '@/composables/useGuides'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { useLibraryStore } from '@/stores/library'
 import { preferences, qualityEpisodes, type QualityEpisode } from '@/lib/quality'
@@ -14,6 +15,7 @@ import Poster from '@/components/library/Poster.vue'
 import QualityProfileDialog from '@/components/quality/QualityProfileDialog.vue'
 import ReleaseInspector from '@/components/quality/ReleaseInspector.vue'
 import ReleaseLine from '@/components/quality/ReleaseLine.vue'
+import GuidePanel from '@/components/discovery/GuidePanel.vue'
 
 const api = useApi()
 const route = useRoute()
@@ -28,11 +30,21 @@ const query = ref('')
 const scope = computed(() => Number(route.query.series) || 0)
 const editing = ref<number>()
 const selected = ref(route.query.episode && scope.value ? scope.value + '/' + route.query.episode : '')
-const search = ref(false)
+const search = ref(route.query.search === 'true')
 const tab = ref<'upgrades' | 'duplicates' | 'all'>(scope.value ? 'all' : 'upgrades')
 const unreviewed = ref(false)
 const limit = ref(40)
 const series = computed(() => new Map(catalog.value.map(t => [t.id, t])))
+const activeTitle = computed(() => series.value.get(scope.value))
+const { guides, guideError, guideBusy, resetGuides, loadGuides } = useGuides(() => ({ anidb:activeTitle.value?.anidb }))
+watch([scope,loading], () => {
+  resetGuides()
+  if (!loading.value) loadGuides()
+})
+function findGroup(group: string) {
+  if (!activeTitle.value) return
+  router.push({path:'/downloads',query:{tab:'nyaa', series:scope.value, q:'[' + group + '] ' + activeTitle.value.name}})
+}
 const titles = computed(() => [...catalog.value].sort((a,b) => a.name.localeCompare(b.name)))
 const profile = computed(() => preferences(profiles.value, scope.value))
 const summary = computed(() => {
@@ -183,6 +195,8 @@ watch([selected, editing, loading], () => {
         </span>
         <span class="flex items-center gap-1 text-sm font-medium text-teal-200">Edit <ChevronRight class="size-4" /></span>
       </button>
+      <GuidePanel v-if="guides || guideError" :guides="guides" :error="guideError" :busy="guideBusy" :show-name="activeTitle?.name"
+        @refresh="loadGuides(true)" @group="findGroup" />
       <div class="flex items-end gap-3 border-b sm:gap-6" role="group" aria-label="Release views">
         <button v-for="t in tabs" :key="t.id" :aria-pressed="tab === t.id" @click="tab = t.id"
           class="flex min-w-0 flex-wrap items-center gap-x-1.5 border-b-2 border-transparent pb-2.5 text-xs font-medium text-muted-foreground aria-pressed:border-primary aria-pressed:text-primary sm:text-sm">
@@ -241,7 +255,7 @@ watch([selected, editing, loading], () => {
             </div>
             <div class="flex items-center gap-1">
               <Button size="sm" variant="outline" @click="open(entry)">{{ entry.versions.length > 1 ? 'Compare' : 'Details' }}</Button>
-              <Button v-if="entry.upgrade" size="sm" variant="ghost" @click="open(entry,true)">Search Nyaa <ArrowUpRight /></Button>
+              <Button v-if="entry.upgrade" size="sm" variant="ghost" @click="open(entry,true)">Find upgrade <ArrowUpRight /></Button>
             </div>
           </article>
         </div>
@@ -249,7 +263,7 @@ watch([selected, editing, loading], () => {
       <Button v-if="filtered.length > limit" size="sm" variant="outline" @click="limit += 40">More episodes ({{ limit }}/{{ filtered.length }})</Button>
       <QualityProfileDialog v-if="editing != null" :series="editing" :profiles="profiles" :name="series.get(editing)?.name || 'Series #' + editing"
         @saved="saved" @close="editing = undefined" />
-      <ReleaseInspector v-if="detail" :key="detail.key" :entry="detail" :search="search" @close="close" />
+      <ReleaseInspector v-if="detail" :key="detail.key" :series="series.get(detail.series)" :guides="guides" :entry="detail" :search="search" @close="close" />
     </template>
   </div>
 </template>

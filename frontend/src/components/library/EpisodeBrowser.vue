@@ -120,7 +120,7 @@ function review(file: ShokoReview) {
       <p v-if="current.ep.Description || current.ep.AniDB?.Description" class="wrap-anywhere text-sm text-muted-foreground">{{ synopsis(current.ep.Description || current.ep.AniDB?.Description) }}</p>
       <div v-if="!current.ep.Size" class="flex flex-wrap gap-2">
         <Button v-if="current.transfer" variant="outline" as-child><RouterLink to="/downloads?tab=torrents"><Download /> View transfer</RouterLink></Button>
-        <Button as-child><RouterLink :to="episodeQuery(series.Name, current.ep, movie)"><Search /> Search Nyaa</RouterLink></Button>
+        <Button as-child><RouterLink :to="{ path:'/downloads', query:{ ...episodeQuery(series.Name, current.ep, movie).query, series:series.IDs.ID, episode:current.ep.IDs.ID } }"><Search /> Find releases</RouterLink></Button>
       </div>
       <section v-if="current.ep.Size || current.files.length" class="min-w-0 border-t pt-4">
         <h3 class="font-semibold">Episode files</h3>

@@ -2,11 +2,13 @@
 import { computed } from 'vue'
 import { audioLabel, type Property, type Release } from '@/lib/release'
 import { assess } from '@/lib/quality'
-import type { QualityProfile } from '@/lib/types'
+import { groupTier } from '@/lib/discovery'
+import type { Guides, QualityProfile } from '@/lib/types'
 
 const props = defineProps<{
   columns: { name: string; release: Release; size: string }[]
   profile: QualityProfile
+  guides?: Guides
 }>()
 const rows: { name: string; key?: Property; read: (r: Release, size: string) => string | undefined }[] = [
   { name: 'Group', key: 'group', read: r => r.group },
@@ -20,6 +22,7 @@ const rows: { name: string; key?: Property; read: (r: Release, size: string) => 
   { name: 'Size', read: (_,size) => size },
 ]
 const columns = computed(() => props.columns.map(c => ({ ...c, fit: assess(c.release, props.profile) })))
+const tiers = computed(() => columns.value.map(c => groupTier(c.release,props.guides)))
 const hints = computed(() => columns.value.some(c => c.release.inferred.size))
 </script>
 
@@ -34,6 +37,13 @@ const hints = computed(() => columns.value.some(c => c.release.inferred.size))
           </tr>
         </thead>
         <tbody class="divide-y">
+          <tr v-if="tiers.some(Boolean)">
+            <th scope="row" class="wrap-anywhere px-1.5 py-2 font-normal text-muted-foreground sm:px-4">TRaSH tier</th>
+            <td v-for="(tier,index) in tiers" :key="index" class="border-l px-2 py-2 tabular-nums sm:px-4">
+              <template v-if="tier">{{ tier.source }} tier {{ tier.number }}</template>
+              <span v-else class="text-muted-foreground">Unknown</span>
+            </td>
+          </tr>
           <tr v-for="row in rows" :key="row.name" class="even:bg-muted/40">
             <th scope="row" class="wrap-anywhere px-1.5 py-2 font-normal text-muted-foreground sm:px-4">{{ row.name }}</th>
             <td v-for="c in columns" :key="c.name" class="border-l px-2 py-2 align-top wrap-anywhere tabular-nums sm:px-4">
