@@ -224,6 +224,7 @@ type TorrentProgress struct {
 
 // RSSMatch records a torrent matched by an RSS rule.
 type RSSMatch struct {
+	Ambiguous   bool      `json:"ambiguous,omitempty"`
 	Changed     int64     `json:"-"`
 	InfoHash    string    `json:"infoHash"`
 	Reason      string    `json:"reason"`

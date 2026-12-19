@@ -130,10 +130,42 @@ func (c *Client) Probe(ctx context.Context) error {
 
 // ListTorrents returns torrents, optionally filtered by category.
 func (c *Client) ListTorrents(category string) ([]models.TorrentStatus, error) {
-	return c.listTorrents(category, true)
+	return c.listTorrents(category, "", true)
 }
 
-func (c *Client) listTorrents(category string, retry bool) ([]models.TorrentStatus, error) {
+// FindTorrents uses qBittorrent's batch filter across all categories. Older
+// servers may return extra rows, so also restrict results on our side.
+func (c *Client) FindTorrents(hashes []string) ([]models.TorrentStatus, error) {
+	if len(hashes) == 0 {
+		return nil, nil
+	}
+	wanted := make(map[string]bool, len(hashes))
+	keys := make([]string, 0, len(hashes))
+	for _, hash := range hashes {
+		if !ValidHash(hash) {
+			return nil, fmt.Errorf("invalid torrent identifier")
+		}
+		hash = strings.ToLower(hash)
+		if !wanted[hash] {
+			wanted[hash] = true
+			keys = append(keys, hash)
+		}
+	}
+	list, err := c.listTorrents("", strings.Join(keys, "|"), true)
+	if err != nil {
+		return nil, err
+	}
+	matches := list[:0]
+	for _, t := range list {
+		t.Hash = strings.ToLower(t.Hash)
+		if wanted[t.Hash] {
+			matches = append(matches, t)
+		}
+	}
+	return matches, nil
+}
+
+func (c *Client) listTorrents(category, hashes string, retry bool) ([]models.TorrentStatus, error) {
 	if err := c.ensureLoggedIn(); err != nil {
 		return nil, err
 	}
@@ -141,6 +173,9 @@ func (c *Client) listTorrents(category string, retry bool) ([]models.TorrentStat
 	params := url.Values{}
 	if category != "" {
 		params.Set("category", category)
+	}
+	if hashes != "" {
+		params.Set("hashes", hashes)
 	}
 	params.Set("sort", "added_on")
 	params.Set("reverse", "true")
@@ -155,7 +190,7 @@ func (c *Client) listTorrents(category string, retry bool) ([]models.TorrentStat
 		if err := c.Login(); err != nil {
 			return nil, err
 		}
-		return c.listTorrents(category, false)
+		return c.listTorrents(category, hashes, false)
 	}
 
 	if resp.StatusCode != http.StatusOK {

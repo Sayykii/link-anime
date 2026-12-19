@@ -17,12 +17,14 @@ import (
 )
 
 type Tiers struct {
-	BD  map[string]int `json:"bd"`
-	Web map[string]int `json:"web"`
+	BD     map[string]int    `json:"bd"`
+	Web    map[string]int    `json:"web"`
+	Labels map[string]string `json:"labels"`
 }
 
 type Pick struct {
 	AniList int      `json:"anilist"`
+	Nyaa    int      `json:"nyaa,omitempty"`
 	Hash    string   `json:"hash"`
 	Group   string   `json:"group"`
 	Best    bool     `json:"best"`
@@ -80,7 +82,7 @@ func (f feeds) get(ctx context.Context, address string, limit int64, dest any) e
 // Use only literal group names in the appropriate tier. A Sonarr expression
 // is not executable matching logic in link-anime.
 func (f feeds) trash(ctx context.Context) (Tiers, error) {
-	tiers := Tiers{BD: map[string]int{}, Web: map[string]int{}}
+	tiers := Tiers{BD: map[string]int{}, Web: map[string]int{}, Labels: map[string]string{}}
 	for _, list := range []struct {
 		name   string
 		count  int
@@ -114,6 +116,7 @@ func (f feeds) trash(ctx context.Context) (Tiers, error) {
 					return Tiers{}, fmt.Errorf("conflicting group tier")
 				}
 				list.groups[group] = i
+				tiers.Labels[group] = strings.TrimSpace(spec.Name)
 			}
 			if len(list.groups) == n {
 				return Tiers{}, fmt.Errorf("empty tier")
@@ -131,13 +134,29 @@ type seaPage struct {
 		TheoreticalBest string
 		Expand          struct {
 			Trs []struct {
-				Tracker, ReleaseGroup, InfoHash string
-				IsBest                          *bool
-				DualAudio                       bool
-				Tags                            []string
+				Tracker, ReleaseGroup, InfoHash, URL string
+				IsBest                               *bool
+				DualAudio                            bool
+				Tags                                 []string
 			}
 		}
 	}
+}
+
+// Keep only a public listing number. Never publish a tracker URL from
+// provider metadata directly to the browser or retain its query string.
+func listingID(address string) int {
+	const prefix = "https://nyaa.si/view/"
+	path, ok := strings.CutPrefix(address, prefix)
+	if !ok {
+		return 0
+	}
+	path, _, _ = strings.Cut(path, "?")
+	n, err := strconv.Atoi(path)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 // Fetch small, stable pages of public metadata. The order and totals must
@@ -146,7 +165,7 @@ func (f feeds) seadex(ctx context.Context) (map[int]Entry, error) {
 	entries := map[int]Entry{}
 	query := url.Values{
 		"sort": {"alID"}, "perPage": {"500"}, "expand": {"trs"},
-		"fields": {"alID,incomplete,theoreticalBest,expand.trs.tracker,expand.trs.infoHash,expand.trs.isBest,expand.trs.releaseGroup,expand.trs.dualAudio,expand.trs.tags"},
+		"fields": {"alID,incomplete,theoreticalBest,expand.trs.tracker,expand.trs.infoHash,expand.trs.isBest,expand.trs.releaseGroup,expand.trs.dualAudio,expand.trs.tags,expand.trs.url"},
 	}
 	pages, total, previous, public := 0, 0, 0, 0
 	for page := 1; ; page++ {
@@ -179,7 +198,7 @@ func (f feeds) seadex(ctx context.Context) (map[int]Entry, error) {
 				if !strings.EqualFold(tr.Tracker, "Nyaa") || !qbit.ValidHash(hash) || tr.IsBest == nil || strings.TrimSpace(tr.ReleaseGroup) == "" {
 					continue
 				}
-				entry.Picks = append(entry.Picks, Pick{AniList: item.ALID, Hash: hash, Group: tr.ReleaseGroup, Best: *tr.IsBest, Dual: tr.DualAudio, Tags: tr.Tags})
+				entry.Picks = append(entry.Picks, Pick{AniList: item.ALID, Nyaa: listingID(tr.URL), Hash: hash, Group: tr.ReleaseGroup, Best: *tr.IsBest, Dual: tr.DualAudio, Tags: tr.Tags})
 				public++
 			}
 			entries[item.ALID] = entry

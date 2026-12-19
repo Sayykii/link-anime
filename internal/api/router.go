@@ -143,6 +143,9 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 			// Nyaa
 			r.Get("/nyaa/search", s.handleNyaaSearch)
 			r.With(sessionOnly).Post("/discovery/guides", s.handleGuides)
+			r.With(sessionOnly).Post("/discovery/transfers", s.handleDiscoveryTransfers)
+			r.With(sessionOnly).Get("/discovery/inbox", s.handleInbox)
+			r.With(sessionOnly).Put("/discovery/inbox", s.handleInboxMark)
 
 			// Shoko
 			r.Get("/shoko/gaps", s.handleGaps)

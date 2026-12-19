@@ -40,7 +40,7 @@ func release(group, quality string, n, seeders int) models.NyaaResult {
 func TestRecoveryHoldPreventsAutomaticLinking(t *testing.T) {
 	p, rule := fixture(t, nil)
 	_, err := database.DB.Exec(`INSERT INTO rss_matches(rule_id,title,hash,info_hash,status,episode_key)
-		VALUES(?, 'Harbor - 01.mkv','match','transfer','downloading',?)`, rule.ID, episodeKey(rule, 1))
+		VALUES(?, 'Harbor - 01.mkv','match','transfer','downloading',?)`, rule.ID, episodeKey(rule, "Harbor - 01.mkv", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,6 +315,9 @@ func TestUnavailableRootIsNotAnEmptySeason(t *testing.T) {
 			p.MediaDir = func() string { return root }
 			p.MoviesDir = p.MediaDir
 			pick := release("A", "1080p", 8, 24)
+			if kind == "movie" {
+				pick.Title = "[A] Harbor (2025) [1080p].mkv"
+			}
 			if err := p.process(rule, []models.NyaaResult{pick}); err != nil {
 				t.Fatal(err)
 			}
@@ -407,5 +410,31 @@ func TestReplacedLibraryStopsFeed(t *testing.T) {
 	}
 	if _, err := p.Preview(rule, []models.NyaaResult{release("A", "1080p", 8, 24)}); !errors.Is(err, scanner.ErrReplaced) {
 		t.Fatalf("treated a replaced mount as an empty season: %v", err)
+	}
+}
+
+func TestCreditAndMoviePackReview(t *testing.T) {
+	p, rule := fixture(t, nil)
+	p.MoviesDir = p.MediaDir
+	rule.Approval = false
+	for _, test := range []struct{ kind, title, action string }{
+		{"series", "Harbor S01E03 NCOP [1080p]", "review"},
+		{"series", "Harbor - 03 (Preview)", "review"},
+		{"series", "Harbor S01E03 [Season 2]", "review"},
+		{"series", "Harbor.S01E03.1080p.WEB-DL.mkv", "queue"},
+		{"series", "Harbor - 02.5 [1080p]", "review"},
+		{"movie", "Harbor (2025) [1080p]", "queue"},
+		{"movie", "Harbor S01E03 [1080p]", "review"},
+		{"movie", "Harbor S01 [BD]", "review"},
+		{"movie", "Harbor 01-12 [BD]", "review"},
+		{"movie", "Harbor Complete [BD]", "review"},
+	} {
+		rule.MediaType = test.kind
+		candidate := release("A", "1080p", 1, 10)
+		candidate.Title = test.title
+		plan, err := p.Preview(rule, []models.NyaaResult{candidate})
+		if err != nil || len(plan) != 1 || plan[0].Action != test.action || (plan[0].key == "") != (test.action == "review") {
+			t.Errorf("%s as %s should %s, got %+v %v", test.title, test.kind, test.action, plan, err)
+		}
 	}
 }

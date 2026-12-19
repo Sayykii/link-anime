@@ -28,15 +28,15 @@ func fixture(t *testing.T, dir string, broken *atomic.Bool) *Manager {
 			}
 			if q.Get("page") == "1" {
 				fmt.Fprintf(w, `{"page":1,"totalPages":2,"totalItems":2,"items":[{"alID":9,"theoreticalBest":"","incomplete":false,"expand":{"trs":[
-     {"tracker":"Nyaa","releaseGroup":"Orchid","infoHash":%q,"isBest":true,"dualAudio":true,"tags":["HDR"]},
-     {"tracker":"Nyaa","releaseGroup":"Poppy","infoHash":%q,"isBest":false},
+     {"tracker":"Nyaa","releaseGroup":"Orchid","url":"https://nyaa.si/view/123","infoHash":%q,"isBest":true,"dualAudio":true,"tags":["HDR"]},
+     {"tracker":"Nyaa","releaseGroup":"Poppy","url":"https://elsewhere.invalid/view/987","infoHash":%q,"isBest":false},
      {"tracker":"AB","releaseGroup":"Private","infoHash":%q,"isBest":true},
      {"tracker":"Nyaa","releaseGroup":"Bad","infoHash":"bad","isBest":true}
     ]}}]}`, strings.Repeat("A", 40), strings.Repeat("b", 40), strings.Repeat("c", 40))
 			} else if broken.Load() {
 				fmt.Fprint(w, `{"page":2,"totalPages":2,"totalItems":2,"items":[]}`)
 			} else {
-				fmt.Fprintf(w, `{"page":2,"totalPages":2,"totalItems":2,"items":[{"alID":16,"theoreticalBest":"Unmuxed","incomplete":true,"expand":{"trs":[{"tracker":"Nyaa","releaseGroup":"Poppy","infoHash":%q,"isBest":false}]}}]}`, strings.Repeat("b", 40))
+				fmt.Fprintf(w, `{"page":2,"totalPages":2,"totalItems":2,"items":[{"alID":16,"theoreticalBest":"Unmuxed","incomplete":true,"expand":{"trs":[{"tracker":"Nyaa","releaseGroup":"Poppy","url":"https://elsewhere.invalid/view/987","infoHash":%q,"isBest":false}]}}]}`, strings.Repeat("b", 40))
 			}
 		case strings.HasPrefix(r.URL.Path, "/cf/"):
 			var tier int
@@ -78,18 +78,18 @@ func TestPublishedMetadataOnlyAndExactHashEvidence(t *testing.T) {
 	m.sync(t.Context(), true)
 	a, b, c := strings.Repeat("a", 40), strings.Repeat("B", 40), strings.Repeat("c", 40)
 	data := m.Lookup(44, []string{a, b, c, "bad"})
-	if data.Tiers.BD["orchid"] != 2 || data.Tiers.Web["orchid"] != 1 || data.Tiers.Web["web-6"] != 6 || data.Tiers.BD["bd-8"] != 8 || len(data.Tiers.Web) != 6 {
+	if data.Tiers.Labels["orchid"] != "Orchid" || data.Tiers.BD["orchid"] != 2 || data.Tiers.Web["orchid"] != 1 || data.Tiers.Web["web-6"] != 6 || data.Tiers.BD["bd-8"] != 8 || len(data.Tiers.Web) != 6 {
 		t.Fatalf("incorrect source-specific tiers: %+v", data.Tiers)
 	}
 	if data.AniList != 9 || data.Series == nil || len(data.Series.Picks) != 2 || data.Series.Unmuxed {
 		t.Fatalf("title mapping: %+v", data.Series)
 	}
 	hits := data.Matches[a]
-	if len(hits) != 1 || !hits[0].Best || !hits[0].Dual || hits[0].Group != "Orchid" || hits[0].Tags[0] != "HDR" || len(data.Matches) != 2 {
+	if len(hits) != 1 || hits[0].Nyaa != 123 || !hits[0].Best || !hits[0].Dual || hits[0].Group != "Orchid" || hits[0].Tags[0] != "HDR" || len(data.Matches) != 2 {
 		t.Fatalf("invalid exact matches: %+v", data.Matches)
 	}
 	pack := data.Matches[strings.ToLower(b)]
-	if len(pack) != 2 || pack[0].Best || pack[1].Best {
+	if len(pack) != 2 || pack[0].Nyaa != 0 || pack[1].Nyaa != 0 || pack[0].Best || pack[1].Best {
 		t.Fatalf("shared pack lost: %+v", pack)
 	}
 	if lookup := m.Lookup(45, nil); lookup.AniList != 0 || len(lookup.Matches) != 0 || lookup.Series != nil {

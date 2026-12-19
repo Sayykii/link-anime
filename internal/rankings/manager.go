@@ -73,8 +73,9 @@ func New(dir string) *Manager {
 func (m *Manager) Lookup(anidb int, hashes []string) Guides {
 	m.mu.RLock()
 	trash, sea, ids := m.trash, m.sea, m.ids
+	refreshing := m.refreshing.Load()
 	m.mu.RUnlock()
-	out := Guides{Tiers: trash.Value, AniList: ids.Value[anidb], Matches: map[string][]Pick{}, Refreshing: m.refreshing.Load(),
+	out := Guides{Tiers: trash.Value, AniList: ids.Value[anidb], Matches: map[string][]Pick{}, Refreshing: refreshing,
 		Sources: map[string]Status{"trash": trash.status(), "seadex": sea.status(), "mapping": ids.status()}}
 	if entry, ok := sea.Value[out.AniList]; ok {
 		out.Series = &entry

@@ -270,7 +270,7 @@ func (p *Poller) finish(m models.RSSMatch, rule models.RSSRule, t models.Torrent
 	if t.ContentPath != "" {
 		m.TorrentName = filepath.Base(strings.ReplaceAll(t.ContentPath, "\\", "/"))
 	}
-	if !manual && (episodeKey(rule, EpisodeNumber(m.Title)) != m.EpisodeKey || m.EpisodeKey == "") {
+	if !manual && (episodeKey(rule, m.Title, EpisodeNumber(m.Title)) != m.EpisodeKey || m.EpisodeKey == "") {
 		return p.change(m, "complete", "Review the destination before linking this release")
 	}
 	if !manual && (!rule.AutoLink || !rule.Enabled) {

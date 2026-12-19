@@ -325,6 +325,7 @@ func matches(ruleID int64, limit int, where string, arg any) ([]models.RSSMatch,
 		if err := rows.Scan(&m.ID, &m.RuleID, &m.Title, &m.Hash, &m.TorrentName, &m.Matched, &m.Status, &m.RuleName, &m.InfoHash, &m.Reason, &m.URL, &m.EpisodeKey, &m.Changed); err != nil {
 			return nil, fmt.Errorf("scan match: %w", err)
 		}
+		m.Ambiguous = m.Status == "pending" && m.EpisodeKey == ""
 		matches = append(matches, m)
 	}
 
@@ -366,4 +367,9 @@ func updateLastCheck(ruleID int64) {
 func hashTitle(title string) string {
 	h := sha256.Sum256([]byte(title))
 	return hex.EncodeToString(h[:16]) // 32-char hex string
+}
+
+// Pending returns all undecided matches, independent of the history page.
+func Pending() ([]models.RSSMatch, error) {
+	return matches(0, 0, "m.status=?", "pending")
 }

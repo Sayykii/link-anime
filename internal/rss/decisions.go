@@ -26,10 +26,21 @@ type Decision struct {
 
 var episodePattern = regexp.MustCompile(`(?i)(?:\b(?:s\d+\s*)?(?:e|ep|episode)\s*|(?:^|\s)[-–—]\s*|^)(\d{1,4})(?:v\d+)?(?:$|[\s.\[(])`)
 var episodeRange = regexp.MustCompile(`(?i)\b(?:batch|complete)\b|(?:\b|E)\d+(?:v\d+)?\s*[-~–—+&]\s*(?:s\d+)?(?:e|ep)?\d+\b`)
+var bonusVideo = regexp.MustCompile(`(?i)\b(?:ncop|nced|op|ed|pv|trailer|creditless|credits|preview)(?:\s*\d+)?\b`)
+var seasonMarkers = regexp.MustCompile(`(?i)\b(?:season\s*|s)(\d{1,2})(?:\b|e\d)`)
+var resolutionSuffix = regexp.MustCompile(`(?i)^\.\d{3,4}[pi]\b`)
 
 func EpisodeNumber(title string) int {
-	if episodeRange.MatchString(title) {
+	if episodeRange.MatchString(title) || bonusVideo.MatchString(title) {
 		return 0
+	}
+	season := -1
+	for _, marker := range seasonMarkers.FindAllStringSubmatch(title, -1) {
+		current, _ := strconv.Atoi(marker[1])
+		if season != -1 && season != current {
+			return 0
+		}
+		season = current
 	}
 	matches := episodePattern.FindAllStringSubmatchIndex(title, 2)
 	if len(matches) != 1 {
@@ -37,7 +48,7 @@ func EpisodeNumber(title string) int {
 	}
 	m := matches[0]
 	end := m[3]
-	if len(title) > end+1 && title[end] == '.' && title[end+1] >= '0' && title[end+1] <= '9' {
+	if len(title) > end+1 && title[end] == '.' && title[end+1] >= '0' && title[end+1] <= '9' && !resolutionSuffix.MatchString(title[end:]) {
 		return 0
 	}
 	n, _ := strconv.Atoi(title[m[2]:end])
@@ -107,8 +118,11 @@ func (p *Poller) localEpisodes(rule models.RSSRule) (map[int]bool, error) {
 	return episodes, nil
 }
 
-func episodeKey(rule models.RSSRule, n int) string {
+func episodeKey(rule models.RSSRule, title string, n int) string {
 	if rule.MediaType == "movie" {
+		if episodeRange.MatchString(title) || bonusVideo.MatchString(title) || seasonMarkers.MatchString(title) || episodePattern.MatchString(title) {
+			return ""
+		}
 		return "movie/" + strings.ToLower(rule.ShowName)
 	}
 	if n == 0 {
@@ -184,7 +198,7 @@ func (p *Poller) Preview(rule models.RSSRule, results []models.NyaaResult) ([]De
 	for _, result := range results {
 		title := result.Title
 		n := EpisodeNumber(title)
-		d := Decision{NyaaResult: result, key: episodeKey(rule, n), group: priority(title, rule.Groups, true), quality: priority(title, rule.Resolution, false)}
+		d := Decision{NyaaResult: result, key: episodeKey(rule, title, n), group: priority(title, rule.Groups, true), quality: priority(title, rule.Resolution, false)}
 		parsed := parser.ParseReleaseName(title)
 		switch {
 		case result.Seeders < rule.MinSeeders:
