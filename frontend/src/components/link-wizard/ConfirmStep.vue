@@ -68,7 +68,7 @@ const failedPreviews = computed(() => totals.value.missing)
         <div>
           <strong>{{ failedPreviews }}</strong>
           source{{ failedPreviews !== 1 ? 's' : '' }} could not be previewed — the download may have
-          moved or been renamed. Those rows will fail if you link now.
+          moved or been renamed. Go back and remove or update the affected sources.
         </div>
       </div>
 
@@ -101,19 +101,19 @@ const failedPreviews = computed(() => totals.value.missing)
           class="flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between"
         >
           <div class="min-w-0 flex-1">
-            <div class="truncate font-medium" :title="row.source.name">{{ row.source.name }}</div>
+            <div class="wrap-anywhere font-medium" :title="row.source.name">{{ row.source.name }}</div>
             <code class="block break-all text-xs text-muted-foreground" :title="destination(row, i)">
               {{ destination(row, i) }}
             </code>
           </div>
-          <div v-if="previewAt(i)" class="flex shrink-0 items-center gap-2 text-sm">
+          <div v-if="previewAt(i)" class="flex flex-wrap items-center gap-2 text-sm">
             <Badge variant="default" class="text-xs">{{ previewAt(i)!.linked }} to link</Badge>
             <Badge
               v-if="previewAt(i)!.skipped > 0"
               variant="secondary"
               class="text-xs"
             >
-              {{ previewAt(i)!.skipped }} exist
+              {{ previewAt(i)!.skipped }} skipped
             </Badge>
             <span class="text-xs text-muted-foreground">{{ formatSize(previewAt(i)!.size) }}</span>
           </div>
@@ -158,7 +158,7 @@ const failedPreviews = computed(() => totals.value.missing)
       <Separator />
       <div class="flex items-center gap-2">
         <Button variant="ghost" @click="$emit('back')" :disabled="loading">Back</Button>
-        <Button class="gap-2" :disabled="loading || !totals.linked" @click="$emit('execute')">
+        <Button class="gap-2" :disabled="loading || !!failedPreviews || !totals.linked" @click="$emit('execute')">
           <Loader2 v-if="loading" class="h-4 w-4 animate-spin" />
           <Link v-else class="h-4 w-4" />
           Link {{ rows.length }} source{{ rows.length !== 1 ? 's' : '' }}

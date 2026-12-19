@@ -43,11 +43,11 @@ func Close() {
 func migrate() error {
 	migrations := []string{
 		`CREATE TABLE IF NOT EXISTS folder_matches (
-   server TEXT NOT NULL,
-   path TEXT NOT NULL,
-   series_id INTEGER NOT NULL,
-   PRIMARY KEY (server, path)
-  )`,
+			server    TEXT NOT NULL,
+			path      TEXT NOT NULL,
+			series_id INTEGER NOT NULL,
+			PRIMARY KEY (server, path)
+		)`,
 		`CREATE TABLE IF NOT EXISTS settings (
 			key   TEXT PRIMARY KEY,
 			value TEXT NOT NULL

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useApi } from '@/composables/useApi'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { useLibraryStore } from '@/stores/library'
@@ -27,6 +27,7 @@ const { connect, on } = useWebSocket()
 // Wizard state. Steps: 1 Source, 2 Destinations, 3 Confirm, 4 Progress, 5 Done.
 const step = ref(1)
 const loading = ref(false)
+watch(step, () => document.querySelector('main')?.scrollTo({ top: 0 }), { flush: 'post' })
 
 // Step 1: Source selection
 const downloads = ref<DownloadItem[]>([])
@@ -49,15 +50,11 @@ const linkProgress = ref<LinkProgress[]>([])
 /** Per-item file progress, retained so the results screen can list skips/failures. */
 const progressByItem = ref<LinkProgress[][]>([])
 
-// Linked file detection
-type LinkedSource = { id: number; mediaType: string; showName: string; season?: number }
-const linkedSources = ref<Record<string, LinkedSource>>({})
-
 // Shoko folder mapping for poster matching
 const folderMap = ref<Record<string, { shokoId: number; name: string; posterUrl?: string }>>({})
 
 const filteredSources = computed(() => {
-  let items = downloads.value
+  let items = downloads.value.filter(item => item.videoCount > 0)
   if (!showLinked.value) {
     items = items.filter(needsLink)
   }
@@ -155,12 +152,7 @@ on('link:progress', (data) => {
 async function loadDownloads() {
   loading.value = true
   try {
-    const [dl, linked] = await Promise.all([
-      api.getDownloads(),
-      api.getLinkedSources(),
-    ])
-    downloads.value = dl
-    linkedSources.value = linked
+    downloads.value = await api.getDownloads()
   } catch (e: unknown) {
     toast.error(e instanceof Error ? e.message : 'Failed to load downloads')
   } finally {
@@ -253,13 +245,16 @@ function linkRequestFor(row: BatchRow, dryRun: boolean) {
 }
 
 async function goToConfirm() {
-  if (!batch.value.length) return
+  if (!batch.value.length || loading.value) return
   loading.value = true
   previews.value = []
   try {
-    previews.value = await Promise.all(batch.value.map(row =>
+    const rows = batch.value
+    const checked = await Promise.all(rows.map(row =>
       api.linkPreview(linkRequestFor(row, true)).catch(() => null)
     ))
+    if (batch.value !== rows || step.value !== 2) return
+    previews.value = checked
     step.value = 3
   } finally {
     loading.value = false
@@ -267,6 +262,7 @@ async function goToConfirm() {
 }
 
 async function executeBatch(indices?: number[]) {
+  if (!indices && (previews.value.length !== batch.value.length || previews.value.some(p => !p) || !previews.value.some(p => p?.linked))) return
   const targets = indices ?? batch.value.map((_, i) => i)
   if (!targets.length) return
 
@@ -302,7 +298,7 @@ async function executeBatch(indices?: number[]) {
   }
 
   step.value = 5
-  const linked = results.value.reduce((sum, r) => sum + (r?.linked ?? 0), 0)
+  const linked = targets.reduce((sum, i) => sum + (results.value[i]?.linked ?? 0), 0)
   if (linked > 0) {
     toast.success(`Linked ${linked} file${linked !== 1 ? 's' : ''}`)
   }
@@ -340,7 +336,7 @@ function reset() {
     <p class="text-sm text-muted-foreground sm:hidden" aria-live="polite">
       Step {{ step }} of {{ steps.length }} · {{ steps[step - 1]?.label }}
     </p>
-    <div class="hidden items-center text-sm sm:flex sm:gap-2">
+    <div class="hidden flex-wrap items-center text-sm sm:flex sm:gap-2">
       <template v-for="(s, i) in steps" :key="s.num">
         <button
           type="button"
@@ -372,7 +368,6 @@ function reset() {
       :show-linked="showLinked"
       :filtered-sources="filteredSources"
       :selected-sources="selectedSources"
-      :linked-sources="linkedSources"
       @update:show-linked="showLinked = $event"
       @toggle-source="toggleSource"
       @select-source="selectSource"

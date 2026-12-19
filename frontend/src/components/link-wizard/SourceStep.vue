@@ -8,8 +8,6 @@ import { FolderOpen, FileVideo, Link, Loader2, Search, X, Eye, EyeOff, Check, Ch
 import { linkStatus } from '@/lib/downloads'
 import { formatSize } from '@/lib/utils'
 
-type LinkedSource = { id: number; mediaType: string; showName: string; season?: number }
-
 defineProps<{
   downloads: DownloadItem[]
   loading: boolean
@@ -17,7 +15,6 @@ defineProps<{
   showLinked: boolean
   filteredSources: DownloadItem[]
   selectedSources: Set<string>
-  linkedSources: Record<string, LinkedSource>
 }>()
 
 defineEmits<{
@@ -109,8 +106,8 @@ defineEmits<{
               <FolderOpen v-if="item.isDir" class="h-5 w-5 shrink-0" :class="item.linked ? 'text-green-500' : 'text-muted-foreground'" />
               <FileVideo v-else class="h-5 w-5 shrink-0" :class="item.linked ? 'text-green-500' : 'text-muted-foreground'" />
               <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-2">
-                  <span class="truncate font-medium">{{ item.name }}</span>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="wrap-anywhere font-medium">{{ item.name }}</span>
                   <Badge v-if="item.linked" variant="outline" class="shrink-0 gap-1 text-green-600 border-green-500/30 text-xs">
                     <CheckCircle class="h-3 w-3" />
                     {{ linkStatus(item) }}

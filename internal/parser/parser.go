@@ -157,6 +157,10 @@ func ParseReleaseName(input string) Result {
 		isEpisode = true
 		name = name[:loc[0]]
 	}
+	if isEpisode {
+		// Truncating at [EP07] or (S01E03) leaves the opening delimiter.
+		name = strings.TrimRight(name, " \t[(")
+	}
 
 	// Strip episode ranges
 	name = reEpRange1.ReplaceAllString(name, "")

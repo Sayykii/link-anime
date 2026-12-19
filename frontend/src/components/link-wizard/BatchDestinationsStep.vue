@@ -112,7 +112,7 @@ function statusVariant(status: ReturnType<typeof rowStatus>): 'default' | 'secon
         </div>
 
         <div class="flex items-center gap-1">
-          <Input v-model.number="bulkSeason" type="number" min="0" max="99" class="h-9 w-20" />
+          <Input v-model.number="bulkSeason" aria-label="Season for all series" type="number" min="0" max="99" class="h-9 w-20" />
           <Button variant="outline" size="sm" class="h-9" @click="applySeason">Set season</Button>
         </div>
 
@@ -142,17 +142,17 @@ function statusVariant(status: ReturnType<typeof rowStatus>): 'default' | 'secon
       </div>
 
       <!-- Desktop table -->
-      <div class="hidden overflow-x-auto rounded-lg border md:block">
-        <table class="w-full text-sm">
+      <div class="hidden overflow-x-auto rounded-lg border xl:block">
+        <table class="w-full table-fixed text-sm">
           <thead class="border-b bg-muted/30 text-left text-xs text-muted-foreground">
             <tr>
               <th class="p-3 font-medium">Source</th>
               <th class="w-32 p-3 font-medium">Type</th>
-              <th class="w-56 p-3 font-medium">Show</th>
-              <th class="w-28 p-3 font-medium">Season</th>
+              <th class="w-44 p-3 font-medium">Show</th>
+              <th class="w-26 p-3 font-medium">Season</th>
               <th class="p-3 font-medium">Destination</th>
-              <th class="w-32 p-3 font-medium">Status</th>
-              <th class="w-10 p-3"></th>
+              <th class="w-34 p-3 font-medium">Status</th>
+              <th class="w-14 p-3"></th>
             </tr>
           </thead>
           <tbody>
@@ -162,7 +162,7 @@ function statusVariant(status: ReturnType<typeof rowStatus>): 'default' | 'secon
                   <FolderOpen v-if="row.source.isDir" class="h-4 w-4 shrink-0 text-muted-foreground" />
                   <FileVideo v-else class="h-4 w-4 shrink-0 text-muted-foreground" />
                   <div class="min-w-0">
-                    <div class="truncate font-medium" :title="row.source.name">{{ row.source.name }}</div>
+                    <div class="line-clamp-2 wrap-anywhere font-medium" :title="row.source.name">{{ row.source.name }}</div>
                     <div class="text-xs text-muted-foreground">
                       {{ row.source.videoCount }} video{{ row.source.videoCount !== 1 ? 's' : '' }}
                       &middot; {{ formatSize(row.source.size) }}
@@ -205,12 +205,14 @@ function statusVariant(status: ReturnType<typeof rowStatus>): 'default' | 'secon
               </td>
 
               <td class="p-3">
-                <Badge v-if="row.multiSeasons.length" variant="outline" class="gap-1">
+                <span v-if="row.type === 'movie'" class="text-xs text-muted-foreground">—</span>
+                <Badge v-else-if="row.multiSeasons.length" variant="outline" class="gap-1">
                   <Layers class="h-3 w-3" />
                   {{ seasonLabel(row) }}
                 </Badge>
                 <Input
                   v-else
+                  :aria-label="'Season for ' + row.source.name"
                   :model-value="row.season"
                   type="number"
                   min="0"
@@ -221,7 +223,7 @@ function statusVariant(status: ReturnType<typeof rowStatus>): 'default' | 'secon
               </td>
 
               <td class="p-3">
-                <code class="block max-w-xs truncate text-xs text-muted-foreground" :title="rowDestination(row, mediaDir, moviesDir, shows)">
+                <code class="block wrap-anywhere text-xs text-muted-foreground" :title="rowDestination(row, mediaDir, moviesDir, shows)">
                   {{ rowDestination(row, mediaDir, moviesDir, shows) }}
                 </code>
               </td>
@@ -248,14 +250,14 @@ function statusVariant(status: ReturnType<typeof rowStatus>): 'default' | 'secon
         </table>
       </div>
 
-      <!-- Mobile stacked cards -->
-      <div class="space-y-3 md:hidden">
+      <!-- Stacked cards for narrower screens -->
+      <div class="space-y-3 xl:hidden">
         <div v-for="(row, i) in rows" :key="row.source.path" class="space-y-3 rounded-lg border p-3">
           <div class="flex items-start gap-2">
             <FolderOpen v-if="row.source.isDir" class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
             <FileVideo v-else class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
             <div class="min-w-0 flex-1">
-              <div class="break-all text-sm font-medium">{{ row.source.name }}</div>
+              <div class="wrap-anywhere text-sm font-medium">{{ row.source.name }}</div>
               <div class="text-xs text-muted-foreground">
                 {{ row.source.videoCount }} video{{ row.source.videoCount !== 1 ? 's' : '' }}
                 &middot; {{ formatSize(row.source.size) }}
@@ -307,12 +309,14 @@ function statusVariant(status: ReturnType<typeof rowStatus>): 'default' | 'secon
           />
 
           <div class="flex items-center gap-2">
-            <Badge v-if="row.multiSeasons.length" variant="outline" class="gap-1">
+            <span v-if="row.type === 'movie'" class="text-xs text-muted-foreground">—</span>
+            <Badge v-else-if="row.multiSeasons.length" variant="outline" class="gap-1">
               <Layers class="h-3 w-3" />
               {{ seasonLabel(row) }}
             </Badge>
             <Input
               v-else
+              :aria-label="'Season for ' + row.source.name"
               :model-value="row.season"
               type="number"
               min="0"
@@ -320,7 +324,7 @@ function statusVariant(status: ReturnType<typeof rowStatus>): 'default' | 'secon
               class="h-9 w-20"
               @update:model-value="updateRow(i, { season: Number($event) })"
             />
-            <code class="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+            <code class="min-w-0 flex-1 wrap-anywhere text-xs text-muted-foreground">
               {{ rowDestination(row, mediaDir, moviesDir, shows) }}
             </code>
           </div>

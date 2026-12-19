@@ -423,7 +423,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                 class="rounded-lg border p-3 space-y-2"
               >
                 <div class="flex items-start justify-between gap-2">
-                  <div class="font-medium text-sm leading-tight break-all min-w-0 flex-1">{{ t.name }}</div>
+                  <div class="font-medium text-sm leading-tight wrap-anywhere min-w-0 flex-1">{{ t.name }}</div>
                   <DropdownMenu>
                     <DropdownMenuTrigger as-child>
                       <Button :aria-label="'Actions for ' + t.name" variant="ghost" size="sm" class="h-7 w-7 p-0 shrink-0">
@@ -527,7 +527,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
                 :key="'m-' + i"
                 class="rounded-lg border p-3 space-y-2"
               >
-                <div class="font-medium text-sm leading-tight break-all">{{ r.title }}</div>
+                <div class="font-medium text-sm leading-tight wrap-anywhere">{{ r.title }}</div>
                 <div class="flex items-center justify-between">
                   <div class="flex items-center gap-3 text-xs text-muted-foreground">
                     <span>{{ r.size }}</span>

@@ -23,7 +23,7 @@ const loading = ref(true)
 const error = ref(false)
 const selected = ref(new Set<string>())
 const sort = usePersistedRef('downloads:localSort', 'name-asc')
-const type = usePersistedRef('downloads:localType', 'all')
+const type = ref('all')
 const filter = ref(props.initialFilter === 'unlinked' ? 'unlinked' : 'all')
 const groups = computed(() => groupDownloads(visible.value))
 const visible = computed(() => {
@@ -98,7 +98,7 @@ onMounted(refresh)
     <div class="flex flex-wrap items-center gap-2">
       <select v-model="filter" class="filter-select" aria-label="Link status">
         <option value="all">All statuses</option>
-        <option value="unlinked">Unlinked</option>
+        <option value="unlinked">Ready to link</option>
         <option value="partial">Partially linked</option>
         <option value="linked">Fully linked</option>
       </select>
@@ -130,7 +130,7 @@ onMounted(refresh)
           :indeterminate="!allSelected && selectable.some(d => selected.has(d.name))"
           :disabled="!selectable.length" @change="toggle(selectable)" />
         Select all visible
-        <span class="ml-auto text-xs text-muted-foreground">{{ visible.length }} sources</span>
+        <span class="ml-auto text-xs text-muted-foreground">{{ visible.length }} source{{ visible.length === 1 ? '' : 's' }}</span>
       </label>
       <div v-for="group in groups" :key="group.items[0]!.path" class="border-t">
         <div v-if="group.items.length > 1" class="flex items-center gap-3 px-4 pt-3">
@@ -141,7 +141,9 @@ onMounted(refresh)
               @change="toggle(group.items)" />
             <Layers class="size-4 shrink-0 text-primary" /><span class="truncate">{{ group.name }}</span>
           </label>
-          <Button size="sm" variant="secondary" @click="link(group.items.map(d => d.name))">Link {{ group.items.length }}</Button>
+          <Button size="sm" variant="secondary" @click="link(group.items.map(d => d.name))">
+            {{ group.items.some(needsLink) ? 'Link' : 'Re-link' }} {{ group.items.length }}
+          </Button>
         </div>
         <div v-for="item in group.items" :key="item.path"
           class="flex items-center gap-2 rounded-lg px-4 py-3 hover:bg-muted/40"
@@ -153,7 +155,8 @@ onMounted(refresh)
             <span class="min-w-0">
               <span class="block wrap-anywhere text-sm font-medium" :title="item.name">{{ item.name }}</span>
               <span class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <span v-if="item.isDir">{{ item.videoCount }} videos</span>
+                <span v-if="item.isDir && item.videoCount">{{ item.videoCount }} video{{ item.videoCount === 1 ? '' : 's' }}</span>
+                <span v-if="item.excludedVideos">{{ item.excludedVideos }} outside link folders</span>
                 <span>{{ formatSize(item.size) }}</span>
                 <span :class="item.linked ? needsLink(item) ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400' : ''">{{ linkStatus(item) }}</span>
                 <span class="truncate">{{ destination(item) }}</span>

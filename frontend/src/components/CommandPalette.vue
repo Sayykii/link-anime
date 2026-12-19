@@ -52,11 +52,13 @@ function navigate(path: string) {
 
 function navigateToShow(name: string) {
   model.value = false
+  library.browse = undefined
   router.push({ path: '/library', query: { tab: 'shows', q: name } })
 }
 
 function navigateToMovie(name: string) {
   model.value = false
+  library.browse = undefined
   router.push({ path: '/library', query: { tab: 'movies', q: name } })
 }
 </script>

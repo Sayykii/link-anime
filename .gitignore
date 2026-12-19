@@ -4,7 +4,8 @@ frontend/.bun/
 
 # Build output
 frontend/dist/
-cmd/server/dist/
+cmd/server/dist/*
+!cmd/server/dist/.gitkeep
 
 # Data / runtime
 data/

@@ -5,7 +5,7 @@ export function needsLink(item: DownloadItem) {
 }
 
 export function linkStatus(item: DownloadItem) {
-  if (!item.videoCount) return 'No videos'
+  if (!item.videoCount) return item.excludedVideos ? 'No videos in supported folders' : 'No videos'
   if (!item.linkedCount) return 'Unlinked'
   if (needsLink(item)) return `Partial · ${item.linkedCount}/${item.videoCount}`
   return 'Linked'

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"link-anime/internal/models"
 )
 
 func writeFile(t *testing.T, path string) {
@@ -26,6 +28,12 @@ func hardlink(t *testing.T, src, dest string) {
 	}
 }
 
+func folderCoverage(path string) models.DownloadItem {
+	item := models.DownloadItem{Path: path, IsDir: true}
+	scanDownloadFolder(&item)
+	return item
+}
+
 // Regression test: a download folder whose episodes live in "Season NN"
 // subdirectories was reported as unlinked even when every file was hardlinked,
 // so it kept being offered for linking (Bleach/Orb on the media host).
@@ -37,7 +45,7 @@ func TestHasLinkedVideosRecursesIntoSubdirectories(t *testing.T) {
 	writeFile(t, src)
 	hardlink(t, src, filepath.Join(root, "library", "Season 1", "ep01.mkv"))
 
-	if _, linked, _ := downloadStats(downloads); linked == 0 {
+	if folderCoverage(downloads).LinkedCount == 0 {
 		t.Fatal("expected a hardlinked video nested in a season subdirectory to be detected")
 	}
 }
@@ -48,7 +56,7 @@ func TestHasLinkedVideosFalseWhenNothingLinked(t *testing.T) {
 	writeFile(t, filepath.Join(root, "Season 01", "ep02.mkv"))
 	writeFile(t, filepath.Join(root, "Season 02", "ep01.mkv"))
 
-	if _, linked, _ := downloadStats(root); linked != 0 {
+	if folderCoverage(root).LinkedCount != 0 {
 		t.Fatal("expected unlinked nested videos not to be reported as linked")
 	}
 }
@@ -61,7 +69,7 @@ func TestHasLinkedVideosDetectsFlatHardlink(t *testing.T) {
 	writeFile(t, src)
 	hardlink(t, src, filepath.Join(root, "library", "ep01.mkv"))
 
-	if _, linked, _ := downloadStats(downloads); linked == 0 {
+	if folderCoverage(downloads).LinkedCount == 0 {
 		t.Fatal("expected a flat hardlinked video to be detected")
 	}
 }
@@ -74,7 +82,7 @@ func TestHasLinkedVideosIgnoresNonVideoHardlinks(t *testing.T) {
 	writeFile(t, src)
 	hardlink(t, src, filepath.Join(root, "library", "notes.txt"))
 
-	if _, linked, _ := downloadStats(downloads); linked != 0 {
+	if folderCoverage(downloads).LinkedCount != 0 {
 		t.Fatal("expected a hardlinked non-video file to be ignored")
 	}
 }
@@ -90,8 +98,8 @@ func TestHasLinkedVideosTrueWhenOnlySomeFilesLinked(t *testing.T) {
 	hardlink(t, linked, filepath.Join(root, "library", "ep01.mkv"))
 	writeFile(t, filepath.Join(downloads, "Other", "NCED1.mkv"))
 
-	if _, linked, _ := downloadStats(downloads); linked == 0 {
-		t.Fatal("expected partially linked tree to be reported as linked")
+	if item := folderCoverage(downloads); item.LinkedCount != 1 || item.VideoCount != 1 || item.ExcludedVideos != 1 {
+		t.Fatalf("extras should not keep a linked show pending: %+v", item)
 	}
 }
 

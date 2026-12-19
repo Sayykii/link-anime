@@ -19,7 +19,7 @@ export interface BatchRow {
   multiSeasons: number[]
 }
 
-export type BatchRowStatus = 'ready' | 'needs-name' | 'multi-season' | 'already-linked'
+export type BatchRowStatus = 'ready' | 'needs-name' | 'multi-season' | 'already-linked' | 'partial'
 
 /**
  * Series is the anime-biased default. A single loose video without episode
@@ -54,8 +54,8 @@ export function seasonLabel(row: BatchRow): string {
 
 export function rowStatus(row: BatchRow): BatchRowStatus {
   if (!row.name.trim()) return 'needs-name'
-  if (row.multiSeasons.length) return 'multi-season'
-  if (row.source.linked) return 'already-linked'
+  if (row.source.linked) return row.source.linkedCount < row.source.videoCount ? 'partial' : 'already-linked'
+  if (row.type === 'series' && row.multiSeasons.length) return 'multi-season'
   return 'ready'
 }
 
@@ -63,6 +63,7 @@ export function rowStatusLabel(status: BatchRowStatus): string {
   switch (status) {
     case 'needs-name': return 'Needs a name'
     case 'multi-season': return 'Season pack'
+    case 'partial': return 'Partial'
     case 'already-linked': return 'Already linked'
     default: return 'Ready'
   }

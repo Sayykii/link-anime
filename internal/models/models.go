@@ -29,14 +29,15 @@ type Movie struct {
 
 // DownloadItem represents a folder or file in the download directory.
 type DownloadItem struct {
-	Name        string      `json:"name"`
-	Path        string      `json:"path"`
-	IsDir       bool        `json:"isDir"`
-	VideoCount  int         `json:"videoCount"`
-	Size        int64       `json:"size"`
-	Linked      bool        `json:"linked"`
-	LinkedCount int         `json:"linkedCount"`
-	Parsed      ParseResult `json:"parsed"`
+	Name           string      `json:"name"`
+	Path           string      `json:"path"`
+	IsDir          bool        `json:"isDir"`
+	VideoCount     int         `json:"videoCount"`
+	ExcludedVideos int         `json:"excludedVideos"`
+	Size           int64       `json:"size"`
+	Linked         bool        `json:"linked"`
+	LinkedCount    int         `json:"linkedCount"`
+	Parsed         ParseResult `json:"parsed"`
 	// Seasons lists season numbers detected from subdirectories (e.g. "Season 1"),
 	// sorted ascending. Empty for flat sources and loose files.
 	Seasons []int `json:"seasons"`

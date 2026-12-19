@@ -155,11 +155,7 @@ func ScanDownloads(downloadDir string) ([]models.DownloadItem, error) {
 
 		item := models.DownloadItem{Name: entry.Name(), Path: fullPath, IsDir: entry.IsDir(), Seasons: []int{}}
 		if entry.IsDir() {
-			item.VideoCount, item.LinkedCount, item.Size = downloadStats(fullPath)
-			for number := range FindSeasonDirs(fullPath) {
-				item.Seasons = append(item.Seasons, number)
-			}
-			sort.Ints(item.Seasons)
+			scanDownloadFolder(&item)
 		} else {
 			if !IsVideo(entry.Name()) {
 				continue
@@ -191,22 +187,37 @@ func hasHardlink(info os.FileInfo) bool {
 	return ok && stat.Nlink > 1
 }
 
-// Collect size and link coverage in one traversal, including nested seasons.
-func downloadStats(dir string) (videos, linked int, size int64) {
-	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+// Keep coverage aligned with Link: flat releases link files in the root,
+// while season packs link files directly inside the detected season folders.
+// Unrelated extras still contribute to disk size but don't become pending links.
+func scanDownloadFolder(item *models.DownloadItem) {
+	seasons := FindSeasonDirs(item.Path)
+	eligible := make(map[string]bool)
+	if len(seasons) == 0 {
+		eligible[item.Path] = true
+	}
+	for number, dir := range seasons {
+		item.Seasons = append(item.Seasons, number)
+		eligible[dir] = true
+	}
+	sort.Ints(item.Seasons)
+	filepath.Walk(item.Path, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			return nil
 		}
-		size += info.Size()
+		item.Size += info.Size()
 		if IsVideo(info.Name()) {
-			videos++
+			if !eligible[filepath.Dir(path)] {
+				item.ExcludedVideos++
+				return nil
+			}
+			item.VideoCount++
 			if hasHardlink(info) {
-				linked++
+				item.LinkedCount++
 			}
 		}
 		return nil
 	})
-	return
 }
 
 // LibrarySize calculates total video file size across media + movies dirs.

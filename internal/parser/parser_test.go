@@ -222,6 +222,8 @@ func TestLooseEpisodes(t *testing.T) {
 		{"Show - 1122 [1080p].mkv", "Show", true},
 		{"Show.E05.1080p.mkv", "Show", true},
 		{"Show EP07.mkv", "Show", true},
+		{"Show [EP07] [1080p].mkv", "Show", true},
+		{"Show (S01E03) [1080p].mkv", "Show", true},
 		{"Show Episode 8.mkv", "Show", true},
 		{"Show S02E03.mkv", "Show", true},
 		{"Show S02 - 03.mkv", "Show", true},

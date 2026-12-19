@@ -12,7 +12,7 @@ import type { DownloadItem } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
-import { ArrowRight, CalendarDays, CheckCircle, Clock, Download, FolderOpen, Layers, Link, RefreshCw, Tv } from 'lucide-vue-next'
+import { ArrowRight, CalendarDays, CheckCircle, Clock, Download, FileVideo, FolderOpen, Layers, Link, RefreshCw, Tv } from 'lucide-vue-next'
 
 const api = useApi()
 const router = useRouter()
@@ -141,7 +141,7 @@ function dateLabel(value?: string) {
           </div>
           <div v-else class="divide-y">
             <div v-for="group in groups.slice(0, 6)" :key="group.items[0]!.path" class="flex items-center gap-3 px-4 py-3">
-              <component :is="group.items.length > 1 ? Layers : FolderOpen" class="size-5 shrink-0 text-muted-foreground" />
+              <component :is="group.items.length > 1 ? Layers : group.items[0]!.isDir ? FolderOpen : FileVideo" class="size-5 shrink-0 text-muted-foreground" />
               <div class="min-w-0 flex-1">
                 <p class="truncate text-sm font-medium" :title="group.name">{{ group.name }}</p>
                 <p class="truncate text-xs text-muted-foreground" :title="group.items[0]!.name">

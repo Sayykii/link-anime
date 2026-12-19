@@ -27,6 +27,7 @@ export interface DownloadItem {
   path: string
   isDir: boolean
   videoCount: number
+  excludedVideos: number
   size: number
   linked: boolean
   linkedCount: number
