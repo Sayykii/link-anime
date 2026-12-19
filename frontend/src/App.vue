@@ -10,12 +10,23 @@ import CommandPalette from '@/components/CommandPalette.vue'
 import { Toaster } from '@/components/ui/sonner'
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from '@/components/ui/sheet'
 import { Button } from '@/components/ui/button'
+import { toast } from 'vue-sonner'
 import { Menu } from 'lucide-vue-next'
 
 const auth = useAuthStore()
 const transfers = useTransfers()
 const library = useLibraryStore()
 const socket = useWebSocket()
+socket.on('shoko_import', data => {
+  if ((data as { queued: boolean }).queued) {
+    toast.success('Shoko import queued', { id: 'shoko-import' })
+  } else {
+    toast.warning('Files linked, but Shoko couldn’t queue the import', {
+      description: 'Check the Shoko connection and import permissions in Settings.',
+      id: 'shoko-import',
+    })
+  }
+})
 watch(() => auth.authenticated, signedIn => {
   if (signedIn) {
     socket.connect()

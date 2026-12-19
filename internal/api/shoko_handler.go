@@ -301,6 +301,13 @@ func (s *Server) handleShokoTest(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "invalid request", 400)
 			return
 		}
+		if err := s.validateServerChange(req); err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.ShokoAPIKey == maskedSecret {
+			req.ShokoAPIKey = settingOr("shoko_apikey", s.Config.ShokoAPIKey)
+		}
 		client = newShokoClient(req.ShokoURL, req.ShokoAPIKey)
 	}
 	if client == nil || !client.IsConfigured() {

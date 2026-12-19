@@ -104,11 +104,11 @@ func (s *Server) handleQbitTest(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "invalid request", 400)
 			return
 		}
-		if req.QbitPass == "********" {
-			if req.QbitURL != settingOr("qbit_url", s.Config.QbitURL) {
-				jsonError(w, "Enter the password for the new qBittorrent URL", 400)
-				return
-			}
+		if err := s.validateServerChange(req); err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.QbitPass == maskedSecret {
 			req.QbitPass = settingOr("qbit_pass", s.Config.QbitPass)
 		}
 		client = newQbitClient(req.QbitURL, req.QbitUser, req.QbitPass)

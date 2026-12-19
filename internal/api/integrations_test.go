@@ -43,7 +43,7 @@ func TestConnectionDraft(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	s := &Server{Config: &config.Config{QbitURL: upstream.URL, QbitPass: "saved"}}
+	s := &Server{Config: &config.Config{QbitURL: upstream.URL, QbitPass: "saved", ShokoURL: upstream.URL, ShokoAPIKey: "draft"}}
 	for _, tc := range []struct {
 		body    string
 		handler http.HandlerFunc
@@ -52,6 +52,10 @@ func TestConnectionDraft(t *testing.T) {
 		{fmt.Sprintf(`{"qbitUrl":%q,"qbitUser":"new","qbitPass":"********"}`, upstream.URL), s.handleQbitTest, 200},
 		{`{"qbitUrl":"http://changed","qbitPass":"********"}`, s.handleQbitTest, 400},
 		{fmt.Sprintf(`{"shokoUrl":%q,"shokoApiKey":"draft"}`, upstream.URL), s.handleShokoTest, 200},
+		{fmt.Sprintf(`{"shokoUrl":%q,"shokoApiKey":"********"}`, upstream.URL), s.handleShokoTest, 200},
+		{`{"shokoUrl":"http://changed","shokoApiKey":"********"}`, s.handleShokoTest, 400},
+		{`{"shokoUrl":"http://changed","shokoApiKey":""}`, s.handleUpdateSettings, 400},
+		{`{"qbitUrl":"http://changed","qbitPass":""}`, s.handleUpdateSettings, 400},
 		{fmt.Sprintf(`{"shokoUrl":%q}`, upstream.URL), s.handleShokoTest, 502},
 	} {
 		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))

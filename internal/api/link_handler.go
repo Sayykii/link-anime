@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"time"
 
 	"link-anime/internal/linker"
 	"link-anime/internal/models"
@@ -54,19 +55,36 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 		}, "green")
 	}
 
-	// Trigger Shoko to import new files (only processes files it hasn't seen yet)
-	if client := s.Shoko.Load(); client != nil && client.IsConfigured() && result.Linked > 0 && !req.DryRun {
-		go func() {
-			log.Printf("[shoko] Triggering import of new files for: %s", req.Name)
-			if err := client.ImportNewFiles(); err != nil {
-				log.Printf("[shoko] Import new files failed: %v", err)
-			} else {
-				log.Printf("[shoko] Import new files triggered successfully")
-			}
-		}()
+	if result.Linked > 0 && !req.DryRun {
+		s.ScheduleShokoImport()
 	}
 
 	jsonOK(w, result)
+}
+
+// ScheduleShokoImport combines closely spaced links. Shoko refuses a second
+// invocation while the same scheduled action is queued or running.
+func (s *Server) ScheduleShokoImport() {
+	client := s.Shoko.Load()
+	if client == nil || !client.IsConfigured() {
+		return
+	}
+	s.importMu.Lock()
+	defer s.importMu.Unlock()
+	if s.importTimer != nil {
+		s.importTimer.Stop()
+	}
+	s.importTimer = time.AfterFunc(time.Second, func() {
+		current := s.Shoko.Load()
+		if current == nil || current.ServerURL() != client.ServerURL() {
+			return
+		}
+		err := current.ImportNewFiles()
+		if err != nil {
+			log.Printf("[shoko] Import new files failed: %v", err)
+		}
+		s.Hub.Broadcast(models.WSMessage{Type: "shoko_import", Data: map[string]bool{"queued": err == nil}})
+	})
 }
 
 func (s *Server) handleLinkPreview(w http.ResponseWriter, r *http.Request) {

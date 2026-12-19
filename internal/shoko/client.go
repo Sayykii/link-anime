@@ -120,7 +120,7 @@ func (c *Client) ImportNewFiles() error {
 		return fmt.Errorf("queue Shoko import: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return fmt.Errorf("Shoko import failed (status %d): %s", resp.StatusCode, body)
 	}

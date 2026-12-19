@@ -39,3 +39,33 @@ func TestLogin(t *testing.T) {
 		})
 	}
 }
+
+func TestListTorrentsRetriesOnce(t *testing.T) {
+	for _, recovers := range []bool{false, true} {
+		var logins, polls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2/auth/login":
+				logins++
+				w.WriteHeader(http.StatusNoContent)
+			case "/api/v2/torrents/info":
+				polls++
+				if r.URL.Query().Get("category") != "anime" {
+					t.Error("lost category")
+				}
+				if polls == 1 || !recovers {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.Write([]byte("[]"))
+			default:
+				t.Errorf("unexpected path %s", r.URL.Path)
+			}
+		}))
+		items, err := New(srv.URL, "user", "pass").ListTorrents("anime")
+		srv.Close()
+		if logins != 2 || polls != 2 || (err == nil) != recovers || recovers && items == nil {
+			t.Fatalf("recovers=%v logins=%d polls=%d items=%v err=%v", recovers, logins, polls, items, err)
+		}
+	}
+}

@@ -9,14 +9,15 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 ## What it does
 
 - **Hardlinks** anime files from a downloads directory into organized show/season folders (same filesystem, no extra disk usage)
-- **Filename parsing** extracts show name, season, episode number, quality, codec, etc.
-- **Link wizard** — step-by-step UI: pick source files, choose type (series/movie), set show name and season, preview, confirm
-- **Library browser** — view linked shows/movies, unlink individual seasons or entire shows
+- **Dashboard** shows pending links, active downloads, service status and recent activity
+- **Downloads** groups loose episodes by title and shows which releases are partially linked
+- **Link wizard** detects episode and season markers, reuses existing season folders and previews each destination
+- **Library browser** searches local folders and the Shoko catalog, shows missing episodes and lets you inspect files before unlinking
 - **Hardlink safety** — warns before removing files that are the last remaining copy (nlink=1)
 - **Undo** — revert the last link operation with one click
 - **qBittorrent integration** — view active torrents with live progress updates via WebSocket, add torrents by magnet link, search Nyaa directly from the UI
 - **RSS watch rules** — auto-download new episodes from Nyaa RSS based on configurable rules
-- **Shoko Server integration** — trigger library scans after linking
+- **Shoko Server integration** queues Import New Files after linking
 - **Notifications** — Discord webhooks, ntfy, or generic webhook on link/download events
 - **Download monitor** — polls qBit every 5s, broadcasts live progress via WebSocket, notifies on completion
 - **Dark mode** with a Steel Ball Run (JoJo) inspired theme
@@ -86,6 +87,14 @@ LA_NOTIFY_URL=https://discord.com/api/webhooks/...
 The volume mount in `compose.yaml` maps `/mnt/storage:/data` — adjust this to match your storage path. The key requirement is that downloads and media directories are on the **same filesystem** so hardlinks work.
 
 If qBittorrent or Shoko Server run in separate Docker containers on the same host, use `host.docker.internal` to reach them (already configured via `extra_hosts` in compose).
+
+### Shoko and local folders
+
+The integration targets Shoko Server 6.0.1 and API v3. In **Settings**, use **Test Connection** to check the entered URL, version and permissions before saving. Automatic imports require a Shoko admin API key. Testing the connection does not run an import.
+
+The Library caches the Shoko catalog and folder matches for two minutes. Use **Refresh** to reload them immediately. Open **Files** on a matched title or select an unmatched folder to change its match. Corrections are saved in link-anime for that server and local path. They leave the files and Shoko metadata untouched.
+
+For a folder download, the wizard links videos directly inside recognized season directories, or directly in the download folder if it has no season directories. It excludes nested extras from the pending count. Existing season directories such as `S01` and `Season 01` are reused. Existing duplicates are left in place.
 
 ### Settings
 

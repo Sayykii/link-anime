@@ -96,14 +96,7 @@ func main() {
 		DownloadDir: func() string { return settingOr("download_dir", cfg.DownloadDir) },
 		MediaDir:    func() string { return settingOr("media_dir", cfg.MediaDir) },
 		MoviesDir:   func() string { return settingOr("movies_dir", cfg.MoviesDir) },
-		ShokoScan: func() {
-			if client := server.Shoko.Load(); client != nil && client.IsConfigured() {
-				log.Printf("[autolink] triggering Shoko import of new files")
-				if err := client.ImportNewFiles(); err != nil {
-					log.Printf("[autolink] Shoko import new files failed: %v", err)
-				}
-			}
-		},
+		ShokoScan:   server.ScheduleShokoImport,
 	}
 	dlMonitor.OnComplete = autoLinker.HandleCompletion
 	dlMonitor.Start()

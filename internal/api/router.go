@@ -3,7 +3,9 @@ package api
 import (
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"link-anime/internal/auth"
 	"link-anime/internal/config"
@@ -25,6 +27,9 @@ type Server struct {
 	Shoko    atomic.Pointer[shoko.Client]
 	Notifier atomic.Pointer[notify.Notifier]
 	Poller   *rss.Poller
+
+	importMu    sync.Mutex
+	importTimer *time.Timer
 }
 
 // NewRouter creates the chi router with all routes and middleware.

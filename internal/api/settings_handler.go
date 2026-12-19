@@ -12,6 +12,22 @@ import (
 	"link-anime/internal/models"
 )
 
+const maskedSecret = "********"
+
+// A masked field means "keep the current value" only for the same server.
+// Check this before saving and before testing an unsaved draft.
+func (s *Server) validateServerChange(req models.Settings) error {
+	if req.QbitURL != "" && req.QbitURL != settingOr("qbit_url", s.Config.QbitURL) &&
+		(req.QbitPass == maskedSecret || req.QbitPass == "" && settingOr("qbit_pass", s.Config.QbitPass) != "") {
+		return fmt.Errorf("enter the password for the new qBittorrent URL")
+	}
+	if req.ShokoURL != "" && req.ShokoURL != settingOr("shoko_url", s.Config.ShokoURL) &&
+		(req.ShokoAPIKey == maskedSecret || req.ShokoAPIKey == "" && settingOr("shoko_apikey", s.Config.ShokoAPIKey) != "") {
+		return fmt.Errorf("enter the API key for the new Shoko URL")
+	}
+	return nil
+}
+
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	settings := models.Settings{
 		QbitURL:      settingOr("qbit_url", s.Config.QbitURL),
@@ -26,9 +42,11 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		MoviesDir:    s.getMoviesDir(),
 	}
 
-	// Mask password
 	if settings.QbitPass != "" {
-		settings.QbitPass = "********"
+		settings.QbitPass = maskedSecret
+	}
+	if settings.ShokoAPIKey != "" {
+		settings.ShokoAPIKey = maskedSecret
 	}
 
 	jsonOK(w, settings)
@@ -41,24 +59,25 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := s.validateServerChange(req); err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	pairs := map[string]string{
 		"qbit_url":      req.QbitURL,
 		"qbit_user":     req.QbitUser,
 		"qbit_category": req.QbitCategory,
 		"shoko_url":     req.ShokoURL,
-		"shoko_apikey":  req.ShokoAPIKey,
 		"notify_url":    req.NotifyURL,
 		"download_dir":  req.DownloadDir,
 		"media_dir":     req.MediaDir,
 		"movies_dir":    req.MoviesDir,
 	}
 
-	// Only update qbit password if it's not the masked value
-	if req.QbitURL != "" && req.QbitPass == "********" && req.QbitURL != settingOr("qbit_url", s.Config.QbitURL) {
-		jsonError(w, "Enter the password for the new qBittorrent URL", 400)
-		return
+	if req.ShokoAPIKey != maskedSecret {
+		pairs["shoko_apikey"] = req.ShokoAPIKey
 	}
-	if req.QbitPass != "" && req.QbitPass != "********" {
+	if req.QbitPass != "" && req.QbitPass != maskedSecret {
 		pairs["qbit_pass"] = req.QbitPass
 	}
 
