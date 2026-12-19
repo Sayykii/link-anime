@@ -19,6 +19,7 @@ type AutoLinker struct {
 	MediaDir    func() string
 	MoviesDir   func() string
 	ShokoScan   func() // trigger shoko to import new files
+	BeforeBatch func() error
 }
 
 // Link a verified completed torrent using its actual content name.
@@ -37,7 +38,7 @@ func (a *AutoLinker) Link(rule models.RSSRule, source string) error {
 		Season: rule.Season,
 	}
 
-	result, err := linker.Link(req, root, a.MediaDir(), a.MoviesDir(), a.Hub)
+	result, err := linker.LinkProtected(req, root, a.MediaDir(), a.MoviesDir(), a.Hub, a.BeforeBatch)
 	if err != nil {
 		return err
 	}

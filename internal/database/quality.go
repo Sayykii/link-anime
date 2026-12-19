@@ -1,6 +1,10 @@
 package database
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+)
 
 // Series zero is the user's global default. Shoko IDs only have meaning
 // within the server they belong to.
@@ -11,6 +15,31 @@ type QualityProfile struct {
 	Sources []string `json:"sources"`
 	Audio   []string `json:"audio"`
 	Dual    bool     `json:"dual"`
+}
+
+func (p *QualityProfile) Validate() bool {
+	if !slices.Contains([]int{0, 480, 576, 720, 1080, 1440, 2160}, p.Minimum) {
+		return false
+	}
+	for _, list := range []*[]string{&p.Groups, &p.Codecs, &p.Sources, &p.Audio} {
+		if len(*list) > 32 {
+			return false
+		}
+		if *list == nil {
+			*list = []string{}
+		}
+		seen := map[string]bool{}
+		for i, raw := range *list {
+			value := strings.TrimSpace(raw)
+			key := strings.ToLower(value)
+			if value == "" || len(value) > 96 || strings.ContainsAny(value, ",\r\n\x00") || seen[key] {
+				return false
+			}
+			seen[key] = true
+			(*list)[i] = value
+		}
+	}
+	return true
 }
 
 func QualityProfiles(server string) (map[int]QualityProfile, error) {

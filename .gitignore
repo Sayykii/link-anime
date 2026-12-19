@@ -27,3 +27,6 @@ Thumbs.db
 
 # Archives
 *.tar.gz
+/backups/
+link-anime-*.zip
+link-anime-config-*.json

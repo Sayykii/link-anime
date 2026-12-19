@@ -35,6 +35,38 @@ func fixture(t *testing.T, client *qbit.Client) (*Poller, models.RSSRule) {
 func release(group, quality string, n, seeders int) models.NyaaResult {
 	return models.NyaaResult{Title: fmt.Sprintf("[%s] Harbor - %02d [%s].mkv", group, n, quality), Seeders: seeders, Magnet: "https://nyaa.si/download/1234.torrent"}
 }
+
+func TestRecoveryHoldPreventsAutomaticLinking(t *testing.T) {
+	p, rule := fixture(t, nil)
+	_, err := database.DB.Exec(`INSERT INTO rss_matches(rule_id,title,hash,info_hash,status,episode_key)
+		VALUES(?, 'Harbor - 01.mkv','match','transfer','downloading',?)`, rule.ID, episodeKey(rule, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := 0
+	p.Link = func(models.RSSRule, string) error { links++; return nil }
+	done := []models.TorrentStatus{{Hash: "transfer", Name: "Harbor - 01.mkv", State: "uploading", Progress: 1}}
+	if err := database.SetSetting("recovery_hold", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if p.applyFeed(rule, []models.NyaaResult{release("New", "1080p", 2, 5)}, nil) {
+		t.Fatal("continued a feed poll while recovery paused RSS")
+	}
+	p.Reconcile(done)
+	rows, err := ListMatches(rule.ID, 0)
+	if err != nil || len(rows) != 1 || rows[0].Status != "downloading" || links != 0 {
+		t.Fatal("automatic processing while paused", rows, err)
+	}
+	if err := database.SetSetting("recovery_hold", "0"); err != nil {
+		t.Fatal(err)
+	}
+	p.Reconcile(done)
+	p.Reconcile(done)
+	if links != 1 {
+		t.Fatalf("want exactly one link after resume, got %d", links)
+	}
+}
+
 func TestPreferences(t *testing.T) {
 	p, r := fixture(t, nil)
 	r.Groups = "Alpha, Beta"

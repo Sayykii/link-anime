@@ -2,14 +2,17 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 )
 
 type Config struct {
 	// Server
-	Port     int
-	DataDir  string
-	Password string
+	Port      int
+	DataDir   string
+	BackupDir string
+	Version   string
+	Password  string
 
 	// Paths (inside container these are under /data)
 	DownloadDir string
@@ -34,10 +37,13 @@ type Config struct {
 }
 
 func Load() *Config {
+	data := envStr("LA_DATA_DIR", "/app/data")
 	return &Config{
-		Port:     envInt("LA_PORT", 8787),
-		DataDir:  envStr("LA_DATA_DIR", "/app/data"),
-		Password: envStr("LA_PASSWORD", "changeme"),
+		Port:      envInt("LA_PORT", 8787),
+		DataDir:   data,
+		BackupDir: envStr("LA_BACKUP_DIR", filepath.Join(data, "backups")),
+		Version:   envStr("LA_APP_VERSION", "development"),
+		Password:  envStr("LA_PASSWORD", "changeme"),
 
 		DownloadDir: envStr("LA_DOWNLOAD_DIR", "/data/downloads/complete/anime"),
 		MediaDir:    envStr("LA_MEDIA_DIR", "/data/media/anime"),

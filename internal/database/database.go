@@ -13,27 +13,54 @@ import (
 
 var DB *sql.DB
 
+// Increment before changing the on-disk schema. The running app takes a
+// verified snapshot before upgrading an existing database.
+const SchemaVersion = 1
+
 func Init(dataDir string) error {
+	return InitWithBackup(dataDir, nil)
+}
+
+func InitWithBackup(dataDir string, before func(int) error) error {
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
 
 	dbPath := filepath.Join(dataDir, "link-anime.db")
 	var err error
-	DB, err = sql.Open("sqlite", dbPath+"?_journal_mode=WAL&_busy_timeout=5000")
+	DB, err = sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
 
 	DB.SetMaxOpenConns(1)
-	if _, err := DB.Exec("PRAGMA foreign_keys=ON"); err != nil {
+	ok := false
+	defer func() {
+		if !ok {
+			DB.Close()
+		}
+	}()
+	var version, tables int
+	if err := DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
+	}
+	if version > SchemaVersion || version < 0 {
+		return fmt.Errorf("unsupported database schema %d, use a compatible app version", version)
+	}
+	if err := DB.QueryRow("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").Scan(&tables); err != nil {
+		return err
+	}
+	if tables > 0 && version < SchemaVersion && before != nil {
+		if err := before(version); err != nil {
+			return fmt.Errorf("could not protect database before upgrade: %w", err)
+		}
 	}
 
 	if err := migrate(); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 
+	ok = true
 	log.Printf("Database initialized at %s", dbPath)
 	return nil
 }
@@ -45,7 +72,16 @@ func Close() {
 }
 
 func migrate() error {
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	migrations := []string{
+		`CREATE TABLE IF NOT EXISTS recovery_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL, kind TEXT NOT NULL,
+			source TEXT NOT NULL, safety_id TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS activity (
             id INTEGER PRIMARY KEY AUTOINCREMENT, created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             kind TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
@@ -138,7 +174,7 @@ func migrate() error {
 	}
 
 	for _, m := range migrations {
-		if _, err := DB.Exec(m); err != nil {
+		if _, err := tx.Exec(m); err != nil {
 			return fmt.Errorf("migration failed: %w\nSQL: %s", err, m)
 		}
 	}
@@ -163,24 +199,29 @@ func migrate() error {
 	}
 
 	for _, m := range alterMigrations {
-		if _, err := DB.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		if _, err := tx.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return err
 		}
 	}
 
-	// Each pre-batch operation stands alone. Its original grouping is unknowable.
-	_, err := DB.Exec(`CREATE INDEX IF NOT EXISTS rss_episode ON rss_matches(episode_key,status);
+	if err := NormalizeLegacy(tx); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`CREATE INDEX IF NOT EXISTS rss_episode ON rss_matches(episode_key,status);
         CREATE INDEX IF NOT EXISTS rss_info_hash ON rss_matches(info_hash);
-        UPDATE rss_matches SET status='legacy', reason='Earlier submission without a verified torrent ID. Check Downloads before linking.'
-        WHERE status IN ('downloaded','pending','failed') AND download_url='' AND info_hash='';
-        UPDATE history SET batch_id='legacy-' || id WHERE batch_id='';
 		CREATE INDEX IF NOT EXISTS history_batch ON history(batch_id);
 		CREATE INDEX IF NOT EXISTS linked_history ON linked_files(history_id);
 		CREATE INDEX IF NOT EXISTS linked_path ON linked_files(file_path);
         CREATE VIEW IF NOT EXISTS current_links AS
         SELECT f.* FROM linked_files f WHERE f.undone=0 AND NOT EXISTS
         (SELECT 1 FROM linked_files newer WHERE newer.file_path=f.file_path AND newer.id>f.id);`)
-	return err
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", SchemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // GetSetting retrieves a setting by key.
@@ -228,4 +269,14 @@ func FolderMatches(server string) (map[string]int, error) {
 		result[path] = id
 	}
 	return result, rows.Err()
+}
+
+// NormalizeLegacy also upgrades records when a pre-versioned database is
+// restored into an already migrated installation.
+func NormalizeLegacy(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+		UPDATE rss_matches SET status='legacy', reason='Earlier submission without a verified torrent ID. Check Downloads before linking.'
+		WHERE status IN ('downloaded','pending','failed') AND download_url='' AND info_hash='';
+		UPDATE history SET batch_id='legacy-' || id WHERE batch_id='';`)
+	return err
 }

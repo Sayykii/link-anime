@@ -35,7 +35,7 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 	mediaDir := s.getMediaDir()
 	moviesDir := s.getMoviesDir()
 
-	result, err := linker.Link(req, downloadDir, mediaDir, moviesDir, s.Hub)
+	result, err := linker.LinkProtected(req, downloadDir, mediaDir, moviesDir, s.Hub, s.BeforeBatch)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -104,8 +104,10 @@ func (s *Server) ScheduleShokoImport() {
 		s.importTimer.Stop()
 	}
 	s.importTimer = time.AfterFunc(time.Second, func() {
+		s.Maintenance.RLock()
+		defer s.Maintenance.RUnlock()
 		current := s.Shoko.Load()
-		if current == nil || current.ServerURL() != client.ServerURL() {
+		if current != client {
 			return
 		}
 		err := s.queueImport(current)
@@ -171,6 +173,9 @@ func (s *Server) handleUnlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.protect(w, "Before folder unlink") {
+		return
+	}
 	result, err := linker.Unlink(req.Path, req.Force)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
@@ -223,6 +228,9 @@ func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), 400)
 		return
 	}
+	if !s.protect(w, "Before undoing links") {
+		return
+	}
 	result, err := roots.Undo(entry.BatchID, ids)
 	if err != nil {
 		jsonError(w, err.Error(), 400)
@@ -241,6 +249,11 @@ func (s *Server) notifyRemoval(title string, removed int) {
 	}
 	if client := s.Shoko.Load(); client != nil && client.IsConfigured() {
 		go func() {
+			s.Maintenance.RLock()
+			defer s.Maintenance.RUnlock()
+			if client != s.Shoko.Load() {
+				return
+			}
 			if err := client.ScanAllManagedFolders(); err != nil {
 				log.Printf("[shoko] Rescan after removal failed: %v", err)
 			}

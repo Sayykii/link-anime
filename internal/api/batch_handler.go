@@ -41,7 +41,7 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	roots := s.linkRoots()
-	batch, err := linker.Execute(req.Items, req.Revision, roots.Downloads, roots.Shows, roots.Movies, s.Hub)
+	batch, err := linker.ExecuteProtected(req.Items, req.Revision, roots.Downloads, roots.Shows, roots.Movies, s.Hub, s.BeforeBatch)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, linker.ErrChanged) || errors.Is(err, linker.ErrBlocked) {
@@ -106,8 +106,11 @@ func (s *Server) handleBatchUndo(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		FileIDs []int64 `json:"fileIds"`
 	}
-	if json.NewDecoder(r.Body).Decode(&req) != nil {
+	if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.FileIDs) == 0 {
 		jsonError(w, "invalid selection", 400)
+		return
+	}
+	if !s.protect(w, "Before batch undo") {
 		return
 	}
 	result, err := s.linkRoots().Undo(chi.URLParam(r, "id"), req.FileIDs)
@@ -140,6 +143,9 @@ func (s *Server) repairHandler(apply bool) http.HandlerFunc {
 		roots := s.linkRoots()
 		run := roots.PreviewRepair
 		if apply {
+			if !s.protect(w, "Before library repair") {
+				return
+			}
 			run = roots.ApplyRepair
 		}
 		plan, err := run(input)

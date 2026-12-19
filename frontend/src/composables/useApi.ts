@@ -1,3 +1,4 @@
+import { backupFileKind, type Backup, type BackupOverview, type Policy, type RecoveryEvent, type RestorePreview } from '@/lib/backups'
 import type { QualityProfile, ReleaseChoice, SeriesExtras, Decision, Activity, Gap, ShokoReview, ImportState, LinkBatch, HistoryFile, HealthReport, RepairRequest, RepairPlan, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
 
 export class ApiError extends Error {
@@ -14,7 +15,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
   }
-  if (body !== undefined) {
+  if (typeof File !== 'undefined' && body instanceof File) {
+    opts.headers = { 'Content-Type': backupFileKind(body.name) === 'configuration' ? 'application/json' : 'application/zip' }
+    opts.body = body
+  } else if (body !== undefined) {
     opts.body = JSON.stringify(body)
   }
 
@@ -28,6 +32,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     throw new ApiError('Unauthorized', 401)
   }
 
+  if (resp.status === 413) throw new ApiError('File too large. Check the upload limit on the server and proxy.', 413)
   const data = await resp.json()
 
   if (!resp.ok) {
@@ -43,6 +48,19 @@ function releasePreview({ id, linkId, path, source, revision }: ShokoReview) {
 
 export function useApi() {
   return {
+    backups: () => request<BackupOverview>('GET', '/recovery'),
+    createBackup: () => request<Backup>('POST', '/recovery/backup'),
+    saveBackupPolicy: (policy: Policy) => request<boolean>('PUT', '/recovery/schedule', policy),
+    verifyBackup: (id?: string) => request<boolean>('POST', id ? '/recovery/' + id + '/verify' : '/recovery/verify'),
+    deleteBackup: (id: string) => request<boolean>('DELETE', '/recovery/' + id),
+    previewBackup: (id: string) => request<RestorePreview>('POST', '/recovery/' + id + '/preview'),
+    previewUpload: (file: File) => request<RestorePreview>('POST', '/recovery/preview', file),
+    cancelRestore: (token: string) => request<boolean>('POST', '/recovery/cancel', { token }),
+    restore: (token: string) => request<RecoveryEvent>('POST', '/recovery/restore', { token, confirm: true }),
+    checkRecovery: () => request<boolean>('POST', '/recovery/check'),
+    rssPaused: () => request<boolean>('GET', '/recovery/paused'),
+    resumeRSS: () => request<boolean>('POST', '/recovery/resume', { confirm: true }),
+
     // Auth
     login: (password: string) => request<{ ok: boolean }>('POST', '/auth/login', { password }),
     logout: () => request<{ ok: boolean }>('POST', '/auth/logout'),

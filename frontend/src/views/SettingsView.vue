@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { toast } from 'vue-sonner'
-import { Save, TestTube, KeyRound, Loader2, Copy, RefreshCw, Trash2, Puzzle } from 'lucide-vue-next'
+import { Save, TestTube, KeyRound, Loader2, Copy, RefreshCw, Trash2, Puzzle, DatabaseBackup } from 'lucide-vue-next'
 
 const api = useApi()
 const transfers = useTransfers()
@@ -141,7 +141,10 @@ async function changePassword() {
 <template>
   <div class="space-y-6 max-w-2xl">
     <div>
-      <h1 class="text-3xl font-bold">Settings</h1>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h1 class="text-3xl font-bold">Settings</h1>
+        <Button size="sm" variant="outline" as-child><RouterLink to="/backups"><DatabaseBackup /> Backups</RouterLink></Button>
+      </div>
       <p class="text-muted-foreground">Configure paths, integrations, and notifications</p>
     </div>
 

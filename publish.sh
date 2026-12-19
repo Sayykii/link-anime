@@ -46,7 +46,7 @@ trap cleanup EXIT
 
 # Keep local settings and library data out of the build context.
 git archive "$revision" Dockerfile entrypoint.sh go.mod go.sum frontend cmd internal |
-    docker build --label "org.opencontainers.image.revision=$revision" --iidfile "$idfile" -
+    docker build --build-arg "LINK_ANIME_VERSION=$tag" --label "org.opencontainers.image.revision=$revision" --iidfile "$idfile" -
 id=$(cat "$idfile")
 container=$(docker run -d --network none --tmpfs /app/data --tmpfs /data:mode=1777 "$id")
 for attempt in {1..30}; do

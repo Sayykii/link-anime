@@ -110,6 +110,9 @@ func (s *Server) handleDeleteRSSRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.protect(w, "Before deleting an RSS rule") {
+		return
+	}
 	if err := rss.DeleteRule(req.ID); err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -192,6 +195,9 @@ func (s *Server) handleClearRSSMatches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.protect(w, "Before clearing RSS matches") {
+		return
+	}
 	if err := rss.ClearMatches(req.RuleID); err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -240,6 +246,10 @@ func (s *Server) handleRSSPollNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if rss.Paused() {
+		jsonError(w, "Review the restored rules and resume RSS in Backups first.", 409)
+		return
+	}
 	s.Poller.PollNow()
 	jsonOK(w, map[string]bool{"ok": true})
 }

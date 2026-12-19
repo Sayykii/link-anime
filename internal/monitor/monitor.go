@@ -23,6 +23,7 @@ type DownloadMonitor struct {
 	interval   time.Duration
 
 	OnSnapshot   func([]models.TorrentStatus)
+	Background   sync.Locker
 	disconnected bool
 	issues       map[string]string
 
@@ -94,7 +95,12 @@ func (m *DownloadMonitor) poll() {
 
 	cat := m.category()
 	torrents, err := client.ListTorrents(cat)
-	// Settings may have changed during the request.
+	if m.Background != nil {
+		m.Background.Lock()
+		defer m.Background.Unlock()
+	}
+	// A restore or settings change replaces the client. Discard any
+	// response from the previous connection before reconciling matches.
 	if m.qbitGetter() != client {
 		return
 	}

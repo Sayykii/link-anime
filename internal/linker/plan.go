@@ -230,6 +230,10 @@ func Preview(items []models.LinkRequest, downloads, shows, movies string) *model
 
 // Link retains the single-source API for RSS, the userscript and older clients.
 func Link(req models.LinkRequest, downloads, shows, movies string, hub *ws.Hub) (*models.LinkResult, error) {
+	return LinkProtected(req, downloads, shows, movies, hub, nil)
+}
+
+func LinkProtected(req models.LinkRequest, downloads, shows, movies string, hub *ws.Hub, beforeBatch func() error) (*models.LinkResult, error) {
 	items := []models.LinkRequest{req}
 	if req.DryRun {
 		result := Preview(items, downloads, shows, movies).Results[0]
@@ -238,7 +242,7 @@ func Link(req models.LinkRequest, downloads, shows, movies string, hub *ws.Hub) 
 		}
 		return &result, nil
 	}
-	batch, err := Execute(items, "", downloads, shows, movies, hub)
+	batch, err := ExecuteProtected(items, "", downloads, shows, movies, hub, beforeBatch)
 	if err != nil {
 		return nil, err
 	}
@@ -246,13 +250,19 @@ func Link(req models.LinkRequest, downloads, shows, movies string, hub *ws.Hub) 
 }
 
 func Execute(items []models.LinkRequest, revision, downloads, shows, movies string, hub *ws.Hub) (*models.LinkBatch, error) {
+	return ExecuteProtected(items, revision, downloads, shows, movies, hub, nil)
+}
+
+// Checkpoint inside the operation lock after the final preview, including
+// single season packs received through the userscript or RSS.
+func ExecuteProtected(items []models.LinkRequest, revision, downloads, shows, movies string, hub *ws.Hub, beforeBatch func() error) (*models.LinkBatch, error) {
 	operations.Lock()
 	defer operations.Unlock()
 	batch := Preview(items, downloads, shows, movies)
 	if revision != "" && batch.Revision != revision {
 		return nil, ErrChanged
 	}
-	total := 0
+	total, ready := 0, 0
 	for _, row := range batch.Results {
 		if row.Error != "" {
 			return nil, fmt.Errorf("%w: %s", ErrBlocked, row.Error)
@@ -261,9 +271,19 @@ func Execute(items []models.LinkRequest, revision, downloads, shows, movies stri
 			return nil, ErrBlocked
 		}
 		total += len(row.Details)
+		for _, detail := range row.Details {
+			if detail.Status == "ready" {
+				ready++
+			}
+		}
 	}
 	if total == 0 {
 		return nil, ErrBlocked
+	}
+	if beforeBatch != nil && ready > 0 && (ready > 1 || len(items) > 1) {
+		if err := beforeBatch(); err != nil {
+			return nil, err
+		}
 	}
 	batch.ID = uuid.NewString()
 	var created []models.FilePlan

@@ -224,6 +224,9 @@ func Complete(t models.TorrentStatus) bool {
 
 // Reconcile unfinished rows on every snapshot, even the first after restart.
 func (p *Poller) Reconcile(torrents []models.TorrentStatus) {
+	if Paused() {
+		return
+	}
 	if !p.runMu.TryLock() {
 		return
 	}

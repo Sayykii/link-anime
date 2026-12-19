@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useDebounceFn, useIntervalFn } from '@vueuse/core'
-import { ArrowUpRight, Check, CircleAlert, Download, History, Link, Loader2, RefreshCw, Rss, Tv } from 'lucide-vue-next'
+import { ArrowUpRight, Check, CircleAlert, DatabaseBackup, Download, History, Link, Loader2, RefreshCw, Rss, Tv } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import { useApi } from '@/composables/useApi'
 import { useWebSocket } from '@/composables/useWebSocket'
@@ -19,8 +19,8 @@ const events = ref<Activity[]>([])
 const loading = ref(false)
 const failed = ref(false)
 const more = ref(false)
-const icons = { downloads: Download, rss: Rss, link: Link, shoko: Tv }
-const labels: Record<string, string> = { downloads: 'Downloads', rss: 'RSS', link: 'Library', shoko: 'Shoko' }
+const icons = { downloads: Download, rss: Rss, link: Link, shoko: Tv, recovery: DatabaseBackup }
+const labels: Record<string, string> = { downloads: 'Downloads', rss: 'RSS', link: 'Library', shoko: 'Shoko', recovery: 'Backups' }
 let request = 0
 
 async function load(append = false) {

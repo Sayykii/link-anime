@@ -11,6 +11,7 @@ import (
 	"link-anime/internal/config"
 	"link-anime/internal/notify"
 	"link-anime/internal/qbit"
+	"link-anime/internal/recovery"
 	"link-anime/internal/rss"
 	"link-anime/internal/shoko"
 	"link-anime/internal/ws"
@@ -21,12 +22,15 @@ import (
 
 // Server holds all dependencies for the API handlers.
 type Server struct {
-	Config   *config.Config
-	Hub      *ws.Hub
-	Qbit     atomic.Pointer[qbit.Client]
-	Shoko    atomic.Pointer[shoko.Client]
-	Notifier atomic.Pointer[notify.Notifier]
-	Poller   *rss.Poller
+	Config         *config.Config
+	Hub            *ws.Hub
+	Qbit           atomic.Pointer[qbit.Client]
+	Shoko          atomic.Pointer[shoko.Client]
+	Notifier       atomic.Pointer[notify.Notifier]
+	Poller         *rss.Poller
+	Recovery       *recovery.Manager
+	Maintenance    sync.RWMutex
+	recoveryChecks sync.WaitGroup
 
 	qualityMu        sync.Mutex
 	importMu         sync.Mutex
@@ -53,9 +57,15 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 		r.Post("/auth/logout", s.handleLogout)
 		r.Get("/auth/check", s.handleAuthCheck)
 
+		// Long-lived connections and backup transfers must not block a
+		// restore. Recovery handlers take their own locks around DB work.
+		r.With(auth.Middleware).Get("/ws", s.handleWS)
+		r.With(auth.Middleware).Route("/recovery", s.recoveryRoutes)
+
 		// Protected routes
 		r.Group(func(r chi.Router) {
 			r.Use(auth.Middleware)
+			r.Use(s.maintenanceGuard)
 
 			// Library
 			r.Get("/library/shows", s.handleGetShows)
@@ -149,9 +159,6 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 			r.Delete("/rss/matches", s.handleClearRSSMatches)
 			r.Post("/rss/rules/test", s.handleTestRSSRule)
 			r.Post("/rss/poll", s.handleRSSPollNow)
-
-			// WebSocket
-			r.Get("/ws", s.handleWS)
 		})
 	})
 

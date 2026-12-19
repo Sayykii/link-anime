@@ -9,6 +9,9 @@ cmd/server/dist/
 # Data
 data/
 *.db
+backups/
+link-anime-*.zip
+link-anime-config-*.json
 
 # IDE
 .vscode/

@@ -53,8 +53,10 @@ COPY --from=backend-builder /link-anime /app/link-anime
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# Default env vars
-ENV LA_PORT=8787 \
+# Record the matching rollback tag in backup manifests.
+ARG LINK_ANIME_VERSION=development
+ENV LA_APP_VERSION=$LINK_ANIME_VERSION \
+    LA_PORT=8787 \
     LA_DATA_DIR=/app/data \
     LA_PASSWORD=changeme \
     LA_DOWNLOAD_DIR=/data/downloads/complete/anime \

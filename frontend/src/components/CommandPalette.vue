@@ -22,6 +22,7 @@ import {
   BadgeCheck,
   Wrench,
   History,
+  DatabaseBackup,
   Settings,
   Tv,
   Film,
@@ -43,6 +44,7 @@ const navigationItems = [
   { name: 'Activity', path: '/activity', icon: Activity },
   { name: 'Repair center', path: '/repairs', icon: Wrench },
   { name: 'History', path: '/history', icon: History },
+  { name: 'Backups', path: '/backups', icon: DatabaseBackup },
   { name: 'Settings', path: '/settings', icon: Settings },
 ]
 

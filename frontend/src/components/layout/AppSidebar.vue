@@ -18,6 +18,7 @@ import {
   BadgeCheck,
   Wrench,
   History,
+  DatabaseBackup,
   Settings,
   LogOut,
   Sun,
@@ -61,6 +62,7 @@ const navItems = [
   { name: 'Activity', path: '/activity', icon: Activity },
   { name: 'Repair center', path: '/repairs', icon: Wrench },
   { name: 'History', path: '/history', icon: History },
+  { name: 'Backups', path: '/backups', icon: DatabaseBackup },
 ]
 
 onMounted(() => {

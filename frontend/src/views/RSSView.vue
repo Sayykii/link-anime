@@ -56,6 +56,7 @@ const rules = ref<RSSRule[]>([])
 const matches = ref<RSSMatch[]>([])
 const loading = ref(true)
 const polling = ref(false)
+const paused = ref(false)
 const route = useRoute()
 const activeTab = ref(route.query.tab === 'matches' ? 'matches' : 'rules')
 const transfers = useTransfers()
@@ -152,12 +153,14 @@ async function loadData(showLoader = true) {
   const current = ++request
   if (showLoader) loading.value = true
   try {
-    const [rulesData, matchesData] = await Promise.all([
+    const [rulesData, matchesData, held] = await Promise.all([
       api.listRSSRules(),
       api.listRSSMatches(undefined, limit.value),
+      api.rssPaused().catch(() => paused.value),
     ])
     if (current !== request) return
     rules.value = rulesData
+    paused.value = held
     matches.value = matchesData
   } catch (err: any) {
     toast.error('Failed to load RSS data', { description: err.message })
@@ -343,7 +346,7 @@ const categoryLabel: Record<string, string> = {
         </p>
       </div>
       <div class="flex gap-2">
-        <Button variant="outline" size="sm" :disabled="polling" @click="pollNow">
+        <Button variant="outline" size="sm" :disabled="polling || paused" @click="pollNow">
           <Loader2 v-if="polling" class="mr-2 h-4 w-4 animate-spin" />
           <RefreshCw v-else class="mr-2 h-4 w-4" />
           Poll Now
@@ -355,6 +358,10 @@ const categoryLabel: Record<string, string> = {
       </div>
     </div>
 
+    <p v-if="paused" role="status" class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
+      Automatic downloads and linking are paused after recovery. Review your rules and
+      <RouterLink class="font-medium underline" to="/backups">resume RSS in Backups</RouterLink> when ready.
+    </p>
     <Tabs v-model="activeTab">
       <TabsList>
         <TabsTrigger value="rules">

@@ -22,6 +22,7 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 - **RSS Watch** previews ranked releases and supports approval before downloading, automatic linking and retries
 - **Shoko review** tracks imports, checks file recognition and lets you correct single-episode assignments
 - **Activity** records downloads, RSS decisions, links and Shoko jobs, with unresolved alerts on the dashboard
+- **Backups** saves verified SQLite copies, exports portable preferences and lets you preview, restore and roll back from a phone
 - **Notifications** — Discord webhooks, ntfy, or generic webhook on link/download events
 - **Download monitor** — polls qBit every 5s, broadcasts live progress via WebSocket, notifies on completion
 - **Dark mode** with a Steel Ball Run (JoJo) inspired theme
@@ -91,6 +92,83 @@ Use **Activity → Timeline** for alerts and retries. Dismissing an alert leaves
 Shoko review compares active History entries by relative path and size, then checks the linked episode IDs against Shoko's series and local episodes. The app checks recent links again while identification is pending. A timeout or failed lookup appears in Activity. Use **Refresh** after long imports.
 
 A **Check season** hint compares an explicit `S02E01` filename with its library folder. AniDB can number episodes continuously across seasons, so its episode number is shown for comparison only. A verified season match or an unambiguous placement in that season clears the filename hint. Other warnings remain visible. Review the file, current assignment and affected locations before confirming a rescan or correction. These actions change Shoko and may require admin permissions. Use Shoko's editor for multi-episode assignments. History undo only removes library links.
+
+## Backups and recovery
+
+Open **Backups** from the sidebar or Settings. Choose **Back up now** for a
+verified SQLite snapshot. The list shows the time, reason, size and image
+version. Use the download icon to save a ZIP elsewhere. **Check database**
+checks the running database and **More actions → Verify backup** checks an
+archive. Backup access requires a signed-in browser session.
+
+**Keep full ZIPs private.** They include the app database with any saved
+credentials and paths, unencrypted. They exclude media files, the Compose
+environment, qBittorrent's state and Shoko's own database. Keep those backed
+up separately. A checksum detects corruption. Only restore trusted files.
+
+### Schedule and storage
+
+- The default is daily at 03:00 in the server time zone (`Europe/Sofia` in
+  Compose). **Edit schedule** also supports weekly, selected weekdays or off.
+  One missed run catches up on startup. A failed scheduled write retries
+  after an hour. Check **Activity** and the configured notification channel.
+- Keep the latest seven scheduled copies, one copy from each of four older
+  weeks and twelve safety copies by default. Change these limits in the
+  schedule. Each category is cleaned up after its next successful backup.
+  Manual, migration and rollback copies stay until explicitly deleted.
+- Safety copies stay on even with scheduling off. Batch linking, undo, folder
+  and alternate unlinking, local repairs, RSS rule deletion and clearing
+  matches stop if a safety copy cannot be made. An existing database also
+  gets a verified copy before a schema upgrade. The first upgrade from
+  an unversioned installation labels this copy `pre-4.6`.
+- ZIPs default to `/app/data/backups` inside the existing persistent data
+  mount. With the production Compose file this is
+  `/opt/stacks/link-anime/data/backups` on the host. This shares a disk with
+  the database. Keep a second copy off the host, or mount separate storage
+  at a private path such as `/backups` and set `LA_BACKUP_DIR=/backups`.
+  Make the mount writable by the configured PUID and PGID before upgrading.
+  Keep the original ZIP filenames for the server list.
+- Leave space for a temporary SQLite copy and the compressed archive.
+  Snapshots are limited to 512 MiB of SQLite data. Uploads also need
+  temporary space for the ZIP and extracted database. Check your reverse
+  proxy's upload limit before relying on recovery from a phone.
+
+### Restore or transfer preferences
+
+1. Select **Review restore** on a saved copy or **Restore from file** for a
+   downloaded ZIP or settings JSON. The app checks compatibility, shows
+   record counts and highlights changed paths. Refresh the preview if it
+   expires after ten minutes or the database changes.
+2. Confirm only after reviewing the changes. The app first verifies a new
+   rollback copy and then applies changes in one database transaction.
+   The current login, app API key, schedule and recovery history stay in
+   place. A local restore uses the saved service connections in that copy.
+   An uploaded ZIP keeps the receiving server's integration credentials,
+   endpoints and webhook.
+3. Check **Recovery history** for library and Shoko results. Recovery
+   leaves files, active transfers and Shoko assignments untouched. Review
+   discrepancies in **Repair center**. Use **Review rollback** to return to
+   the database state before an import or restore.
+4. Review paths, RSS rules and matches, then choose **Resume RSS** when
+   ready. Automatic downloads and automatic linking stay paused across
+   restarts until you resume them.
+
+**Export settings** creates a portable JSON file up to 16 MiB. It includes
+library and download paths, the torrent category, the Shoko browser URL,
+RSS rules, Shoko folder matches, saved linking destinations, quality
+profiles and preferred releases. It omits passwords, API keys, connection
+credentials, webhooks, history and RSS matches. Paths and server identifiers
+can still reveal private details. Import merges matching preferences and
+keeps unrelated records. Series preferences and folder matches remain tied
+to their original Shoko server address.
+
+If the app cannot start, stop it and preserve the original data directory
+and ZIPs. Start a compatible image with a **new, empty** persistent data
+directory, the same media paths and your stack environment. Sign in, upload
+the ZIP, then verify connections and recovery results before enabling RSS.
+Keep the old directory until you have verified the recovery. The image tag
+shown on each versioned backup helps identify the corresponding Dockhand
+image. Choose a version with the Backups page to restore a `pre-4.6` ZIP.
 
 ## Stack
 
@@ -170,6 +248,9 @@ TZ=Europe/Sofia
 
 # App password
 LA_PASSWORD=changeme
+
+# Backup storage inside a persistent mount
+LA_BACKUP_DIR=/app/data/backups
 
 # Paths inside the container (relative to the /data volume mount)
 LA_DOWNLOAD_DIR=/data/downloads/complete/anime

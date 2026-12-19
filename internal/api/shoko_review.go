@@ -300,6 +300,8 @@ func (s *Server) scheduleVerification(c *shoko.Client, generation int64, attempt
 	}
 	delay := []time.Duration{8, 20, 45, 90, 180}
 	s.verification = time.AfterFunc(delay[attempt]*time.Second, func() {
+		s.Maintenance.RLock()
+		defer s.Maintenance.RUnlock()
 		if s.Shoko.Load() != c {
 			return
 		}

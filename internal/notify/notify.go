@@ -43,6 +43,13 @@ func (n *Notifier) Send(title, message string, fields []Field, color string) {
 	}
 }
 
+func deliver(req *http.Request) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	if resp, err := client.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
 func (n *Notifier) sendNtfy(title, message string, fields []Field) {
 	body := message
 	for _, f := range fields {
@@ -55,8 +62,7 @@ func (n *Notifier) sendNtfy(title, message string, fields []Field) {
 	}
 	req.Header.Set("Title", title)
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	client.Do(req) //nolint:errcheck
+	deliver(req)
 }
 
 func (n *Notifier) sendDiscord(title, message string, fields []Field, color string) {
@@ -116,8 +122,7 @@ func (n *Notifier) sendDiscord(title, message string, fields []Field, color stri
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	client.Do(req) //nolint:errcheck
+	deliver(req)
 }
 
 func (n *Notifier) sendGeneric(title, message string) {
@@ -137,8 +142,7 @@ func (n *Notifier) sendGeneric(title, message string) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	client.Do(req) //nolint:errcheck
+	deliver(req)
 }
 
 // FormatSize converts bytes to a human-readable string.

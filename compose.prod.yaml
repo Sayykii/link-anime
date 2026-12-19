@@ -22,6 +22,7 @@ services:
       PUID: ${PUID:-977}
       PGID: ${PGID:-988}
       TZ: ${TZ:-Europe/Sofia}
+      LA_BACKUP_DIR: ${LA_BACKUP_DIR:-/app/data/backups}
       LA_PASSWORD: ${LA_PASSWORD:?Keep the existing application password in the stack environment}
       LA_DOWNLOAD_DIR: ${LA_DOWNLOAD_DIR:-/data/downloads/complete/anime}
       LA_MEDIA_DIR: ${LA_MEDIA_DIR:-/data/media/anime}

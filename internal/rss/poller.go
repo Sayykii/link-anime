@@ -22,18 +22,19 @@ type QbitGetter func() *qbit.Client
 
 // Poller periodically checks Nyaa RSS feeds for new matches.
 type Poller struct {
-	hub       *ws.Hub
-	getQbit   QbitGetter
-	interval  time.Duration
-	stopCh    chan struct{}
-	mu        sync.Mutex
-	running   bool
-	pollMu    sync.Mutex
-	runMu     sync.Mutex
-	Link      func(models.RSSRule, string) error
-	Category  func() string
-	MediaDir  func() string
-	MoviesDir func() string
+	hub        *ws.Hub
+	getQbit    QbitGetter
+	interval   time.Duration
+	stopCh     chan struct{}
+	mu         sync.Mutex
+	running    bool
+	pollMu     sync.Mutex
+	runMu      sync.Mutex
+	Background sync.Locker
+	Link       func(models.RSSRule, string) error
+	Category   func() string
+	MediaDir   func() string
+	MoviesDir  func() string
 }
 
 // NewPoller creates a new RSS poller.
@@ -80,14 +81,16 @@ func (p *Poller) Start() {
 	}()
 }
 
-// Stop stops the polling loop.
+// Stop also waits for any in-flight database work before SQLite closes.
 func (p *Poller) Stop() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.running {
 		close(p.stopCh)
 		p.running = false
 	}
+	p.mu.Unlock()
+	p.pollMu.Lock()
+	p.pollMu.Unlock()
 }
 
 // PollNow triggers an immediate poll cycle (for manual refresh).
@@ -101,6 +104,14 @@ func (p *Poller) poll() {
 		return
 	}
 	defer p.pollMu.Unlock()
+	select {
+	case <-p.stopCh:
+		return
+	default:
+	}
+	if Paused() {
+		return
+	}
 	rules, err := ListRules()
 	if err != nil {
 		log.Printf("RSS poll: failed to list rules: %v", err)
@@ -116,18 +127,54 @@ func (p *Poller) poll() {
 			filter = "noremakes"
 		}
 		results, err := nyaa.Search(rule.Query, filter, rule.Category)
-		if err == nil {
-			p.runMu.Lock()
-			err = p.process(rule, results)
-			p.runMu.Unlock()
-		}
-		if err != nil {
-			database.Record("rss", fmt.Sprintf("rule/%d", rule.ID), "Feed check failed", rule.Name+" · "+err.Error(), "/rss", true)
-		} else {
-			updateLastCheck(rule.ID)
-			database.Resolve("rss", fmt.Sprintf("rule/%d", rule.ID))
+		if !p.applyFeed(rule, results, err) {
+			return
 		}
 	}
+}
+
+// A feed request can take several seconds. Let a backup or restore run
+// while it is in flight, then check the current rule before using results.
+func (p *Poller) applyFeed(rule models.RSSRule, results []models.NyaaResult, searchErr error) bool {
+	if p.Background != nil {
+		p.Background.Lock()
+		defer p.Background.Unlock()
+	}
+	select {
+	case <-p.stopCh:
+		return false
+	default:
+	}
+	if Paused() {
+		return false
+	}
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
+	current, err := GetRule(rule.ID)
+	if err != nil {
+		log.Printf("RSS poll: failed to reload rule: %v", err)
+		return false
+	}
+	if current == nil || !current.Enabled || current.Query != rule.Query || current.Filter != rule.Filter || current.Category != rule.Category {
+		return true
+	}
+	if searchErr == nil {
+		searchErr = p.process(*current, results)
+	}
+	if searchErr != nil {
+		database.Record("rss", fmt.Sprintf("rule/%d", rule.ID), "Feed check failed", current.Name+" · "+searchErr.Error(), "/rss", true)
+	} else {
+		updateLastCheck(rule.ID)
+		database.Resolve("rss", fmt.Sprintf("rule/%d", rule.ID))
+	}
+	return true
+}
+
+// A restored rule may no longer correspond to the same live transfer or
+// library. Leave automatic processing paused until the user reviews it.
+func Paused() bool {
+	value, err := database.GetSetting("recovery_hold")
+	return err != nil || value == "1"
 }
 
 // --- Database helpers ---
