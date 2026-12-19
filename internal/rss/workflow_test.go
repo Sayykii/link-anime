@@ -14,6 +14,7 @@ import (
 	"link-anime/internal/database"
 	"link-anime/internal/models"
 	"link-anime/internal/qbit"
+	"link-anime/internal/scanner"
 )
 
 func fixture(t *testing.T, client *qbit.Client) (*Poller, models.RSSRule) {
@@ -286,5 +287,125 @@ func TestNoReplayingHistoricalSubmissions(t *testing.T) {
 	p.Reconcile([]models.TorrentStatus{{Hash: strings.Repeat("a", 40), Name: "A", Progress: 1, State: "uploading"}})
 	if rows, err := ListMatches(r.ID, 0); err != nil || len(rows) != 1 || rows[0].Status != "legacy" {
 		t.Fatal(rows, err)
+	}
+}
+
+func TestUnavailableRootIsNotAnEmptySeason(t *testing.T) {
+	for _, kind := range []string{"series", "movie"} {
+		t.Run(kind, func(t *testing.T) {
+			var adds atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/auth/login":
+					w.WriteHeader(204)
+				case "/api/v2/torrents/info":
+					fmt.Fprint(w, "[]")
+				case "/api/v2/torrents/add":
+					adds.Add(1)
+					fmt.Fprint(w, "Ok.")
+				}
+			}))
+			defer server.Close()
+			p, rule := fixture(t, qbit.New(server.URL, "", ""))
+			rule.MediaType = kind
+			if err := UpdateRule(&rule); err != nil {
+				t.Fatal(err)
+			}
+			root := t.TempDir()
+			p.MediaDir = func() string { return root }
+			p.MoviesDir = p.MediaDir
+			pick := release("A", "1080p", 8, 24)
+			if err := p.process(rule, []models.NyaaResult{pick}); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := ListMatches(rule.ID, 0)
+			if err != nil || len(rows) != 1 {
+				t.Fatal(rows, err)
+			}
+
+			root = filepath.Join(root, "unmounted")
+			if err := p.Act(rows[0].ID, "pending", "approve"); err == nil {
+				t.Error("approved a download with an offline library")
+			}
+			rule.Approval = false
+			if err := UpdateRule(&rule); err != nil {
+				t.Fatal(err)
+			}
+			if err := ClearMatches(rule.ID); err != nil {
+				t.Fatal(err)
+			}
+			p.applyFeed(rule, []models.NyaaResult{pick}, nil)
+			if rows, err := ListMatches(rule.ID, 0); err != nil || len(rows) > 0 || adds.Load() != 0 {
+				t.Fatalf("feed recorded a missing episode or submitted it while offline: %+v, adds %d, err %v", rows, adds.Load(), err)
+			}
+			if events, err := database.Events(0, true, "rss", 10); err != nil || len(events) != 1 {
+				t.Fatalf("missing actionable feed error: %+v %v", events, err)
+			}
+			if err := os.Mkdir(root, 0755); err != nil {
+				t.Fatal(err)
+			}
+			p.applyFeed(rule, []models.NyaaResult{pick}, nil)
+			if adds.Load() != 1 {
+				t.Fatal("did not recover with a healthy root and new season")
+			}
+		})
+	}
+}
+
+func TestAutomaticDownloadWaitsForDuplicateCheck(t *testing.T) {
+	var adds atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			w.WriteHeader(204)
+		case "/api/v2/torrents/info":
+			w.WriteHeader(http.StatusBadGateway)
+		case "/api/v2/torrents/add":
+			adds.Add(1)
+			fmt.Fprint(w, "Ok.")
+		}
+	}))
+	defer server.Close()
+	p, rule := fixture(t, qbit.New(server.URL, "", ""))
+	rule.Approval = false
+	if err := UpdateRule(&rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.process(rule, []models.NyaaResult{release("A", "1080p", 9, 3)}); err == nil || adds.Load() != 0 {
+		t.Fatalf("submission with unknown transfers: %v, adds %d", err, adds.Load())
+	}
+}
+
+func TestReviewPacksAndMixedNumberingInsteadOfQueueingOneEpisode(t *testing.T) {
+	p, rule := fixture(t, nil)
+	rule.Approval = false
+	for _, title := range []string{"Harbor S01E01+E02", "Harbor S01E01–12", "Harbor - 02 [Batch]", "Harbor - 02.5 [1080p]", "Harbor S01E04 S01E05"} {
+		result := release("A", "1080p", 8, 24)
+		result.Title = title
+		plan, err := p.Preview(rule, []models.NyaaResult{result})
+		if err != nil || len(plan) != 1 || plan[0].Action != "review" || plan[0].key != "" {
+			t.Errorf("%s must be reviewed, got %+v %v", title, plan, err)
+		}
+	}
+}
+
+func TestReplacedLibraryStopsFeed(t *testing.T) {
+	p, rule := fixture(t, nil)
+	root := filepath.Join(t.TempDir(), "media")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	p.MediaDir = func() string { return root }
+	if _, err := p.Index.View(t.Context(), scanner.Shows, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Preview(rule, []models.NyaaResult{release("A", "1080p", 8, 24)}); !errors.Is(err, scanner.ErrReplaced) {
+		t.Fatalf("treated a replaced mount as an empty season: %v", err)
 	}
 }

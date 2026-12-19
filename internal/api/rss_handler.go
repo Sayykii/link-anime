@@ -4,11 +4,22 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"link-anime/internal/models"
 	"link-anime/internal/nyaa"
 	"link-anime/internal/rss"
 )
+
+func (s *Server) NewRSSPoller() *rss.Poller {
+	p := rss.NewPoller(s.Hub, s.Qbit.Load, 15*time.Minute)
+	p.Background = s.Maintenance.RLocker()
+	p.Index = s.libraryIndex()
+	p.MediaDir = s.getMediaDir
+	p.MoviesDir = s.getMoviesDir
+	p.Category = func() string { return settingOr("qbit_category", s.Config.QbitCategory) }
+	return p
+}
 
 // handleListRSSRules returns all RSS rules.
 func (s *Server) handleListRSSRules(w http.ResponseWriter, r *http.Request) {

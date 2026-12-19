@@ -25,17 +25,22 @@ type Decision struct {
 }
 
 var episodePattern = regexp.MustCompile(`(?i)(?:\b(?:s\d+\s*)?(?:e|ep|episode)\s*|(?:^|\s)[-–—]\s*|^)(\d{1,4})(?:v\d+)?(?:$|[\s.\[(])`)
-var episodeRange = regexp.MustCompile(`(?i)(?:\b|E)\d+\s*[-~]\s*(?:e|ep)?\d+\b`)
+var episodeRange = regexp.MustCompile(`(?i)\b(?:batch|complete)\b|(?:\b|E)\d+(?:v\d+)?\s*[-~–—+&]\s*(?:s\d+)?(?:e|ep)?\d+\b`)
 
 func EpisodeNumber(title string) int {
 	if episodeRange.MatchString(title) {
 		return 0
 	}
-	m := episodePattern.FindStringSubmatch(title)
-	if m == nil {
+	matches := episodePattern.FindAllStringSubmatchIndex(title, 2)
+	if len(matches) != 1 {
 		return 0
 	}
-	n, _ := strconv.Atoi(m[1])
+	m := matches[0]
+	end := m[3]
+	if len(title) > end+1 && title[end] == '.' && title[end+1] >= '0' && title[end+1] <= '9' {
+		return 0
+	}
+	n, _ := strconv.Atoi(title[m[2]:end])
 	if n >= 1900 && n <= 2099 {
 		return 0
 	}
@@ -65,29 +70,35 @@ func priority(title, choices string, group bool) int {
 	return -1
 }
 
-func (p *Poller) destination(rule models.RSSRule) string {
-	if filepath.Base(rule.ShowName) != rule.ShowName || rule.ShowName == "." || rule.ShowName == ".." || rule.ShowName == "" {
-		return ""
+// A new title or season may legitimately be missing. Its library root must
+// still be accessible and be the same mount used by the library index.
+func (p *Poller) localEpisodes(rule models.RSSRule) (map[int]bool, error) {
+	if !filepath.IsLocal(rule.ShowName) || filepath.Base(rule.ShowName) != rule.ShowName || rule.ShowName == "." {
+		return nil, fmt.Errorf("choose a single library folder name")
 	}
+	kind, getRoot := scanner.Shows, p.MediaDir
 	if rule.MediaType == "movie" {
-		if p.MoviesDir != nil {
-			return filepath.Join(p.MoviesDir(), rule.ShowName)
-		}
-	} else if p.MediaDir != nil {
-		return scanner.SeasonDestination(filepath.Join(p.MediaDir(), rule.ShowName), rule.Season)
+		kind, getRoot = scanner.Movies, p.MoviesDir
 	}
-	return ""
-}
-
-func localEpisodes(dir string) (map[int]bool, error) {
-	episodes := map[int]bool{}
-	if dir == "" {
-		return episodes, nil
+	if getRoot == nil {
+		return nil, scanner.ErrUnavailable
+	}
+	root := getRoot()
+	if err := p.Index.Check(kind, root); err != nil {
+		return nil, fmt.Errorf("check %s library in System health: %w", kind, err)
+	}
+	dir := filepath.Join(root, rule.ShowName)
+	if kind == scanner.Shows {
+		dir = scanner.SeasonDestination(dir, rule.Season)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	if err := p.Index.Check(kind, root); err != nil {
+		return nil, err
+	}
+	episodes := map[int]bool{}
 	for _, entry := range entries {
 		if !entry.IsDir() && scanner.IsVideo(entry.Name()) {
 			episodes[EpisodeNumber(entry.Name())] = true
@@ -125,7 +136,7 @@ func transferKey(title string) string {
 }
 
 func (p *Poller) Preview(rule models.RSSRule, results []models.NyaaResult) ([]Decision, error) {
-	existing, err := localEpisodes(p.destination(rule))
+	existing, err := p.localEpisodes(rule)
 	if err != nil {
 		return nil, err
 	}
@@ -155,14 +166,16 @@ func (p *Poller) Preview(rule models.RSSRule, results []models.NyaaResult) ([]De
 	transfers := map[string]bool{}
 	if p.getQbit != nil {
 		if c := p.getQbit(); c != nil && c.IsConfigured() {
-			if torrents, err := c.ListTorrents(""); err == nil {
-				for _, torrent := range torrents {
-					if torrent.Hash != "" {
-						transfers[strings.ToLower(torrent.Hash)] = true
-					}
-					if key := transferKey(torrent.Name); key != "" {
-						transfers[key] = true
-					}
+			torrents, err := c.ListTorrents("")
+			if err != nil {
+				return nil, fmt.Errorf("cannot check existing downloads: %w", err)
+			}
+			for _, torrent := range torrents {
+				if torrent.Hash != "" {
+					transfers[strings.ToLower(torrent.Hash)] = true
+				}
+				if key := transferKey(torrent.Name); key != "" {
+					transfers[key] = true
 				}
 			}
 		}

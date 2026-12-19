@@ -24,6 +24,7 @@ type Client struct {
 	password string
 	client   *http.Client
 	addMu    sync.Mutex
+	recent   map[string]time.Time
 	mu       sync.Mutex
 	loggedIn bool
 }
@@ -32,6 +33,7 @@ type Client struct {
 func New(baseURL, username, password string) *Client {
 	jar, _ := cookiejar.New(nil)
 	return &Client{
+		recent:   make(map[string]time.Time),
 		baseURL:  strings.TrimRight(baseURL, "/"),
 		username: username,
 		password: password,
@@ -254,8 +256,23 @@ func (c *Client) post(method string, data url.Values) ([]byte, error) {
 func (c *Client) Add(link, category, savePath, hash, tag string) (string, error) {
 	c.addMu.Lock()
 	defer c.addMu.Unlock()
+	magnet := MagnetHash(link)
+	hash = strings.ToLower(hash)
 	if hash == "" {
-		hash = MagnetHash(link)
+		hash = magnet
+	} else if magnet != "" && hash != magnet {
+		return "", fmt.Errorf("torrent identifier does not match the magnet")
+	}
+	// qBittorrent may accept a torrent asynchronously. Cover the gap before
+	// it appears in the live list, including two rapid submissions on mobile.
+	now := time.Now()
+	for id, until := range c.recent {
+		if !now.Before(until) {
+			delete(c.recent, id)
+		}
+	}
+	if _, ok := c.recent[hash]; ok {
+		return hash, ErrDuplicate
 	}
 	if hash != "" {
 		if !ValidHash(hash) {
@@ -286,8 +303,17 @@ func (c *Client) Add(link, category, savePath, hash, tag string) (string, error)
 		return "", err
 	}
 	value := strings.TrimSpace(string(body))
+	accepted := func(id string) (string, error) {
+		if hash != "" {
+			c.recent[hash] = time.Now().Add(90 * time.Second)
+		}
+		if id != "" {
+			c.recent[id] = time.Now().Add(90 * time.Second)
+		}
+		return id, nil
+	}
 	if value == "" || value == "Ok." {
-		return hash, nil
+		return accepted(hash)
 	}
 	var added struct {
 		IDs     []string `json:"added_torrent_ids"`
@@ -298,9 +324,9 @@ func (c *Client) Add(link, category, savePath, hash, tag string) (string, error)
 		return "", fmt.Errorf("qBittorrent did not accept the download")
 	}
 	if len(added.IDs) == 1 && ValidHash(added.IDs[0]) {
-		return strings.ToLower(added.IDs[0]), nil
+		return accepted(strings.ToLower(added.IDs[0]))
 	}
-	return hash, nil
+	return accepted(hash)
 }
 
 func (c *Client) Control(hash, action string) error {
@@ -328,7 +354,12 @@ func (c *Client) DeleteTorrent(hash string, deleteFiles bool) error {
 	if !ValidHash(hash) {
 		return fmt.Errorf("select one torrent")
 	}
+	c.addMu.Lock()
+	defer c.addMu.Unlock()
 	_, err := c.post("delete", url.Values{"hashes": {hash}, "deleteFiles": {fmt.Sprint(deleteFiles)}})
+	if err == nil {
+		delete(c.recent, strings.ToLower(hash))
+	}
 	return err
 }
 

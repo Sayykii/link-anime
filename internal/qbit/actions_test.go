@@ -47,3 +47,30 @@ func TestControlsAndDeduplication(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestDuplicateWhileClientHasNotListedAcceptedTorrent(t *testing.T) {
+	var adds int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			w.WriteHeader(204)
+		case "/api/v2/torrents/info":
+			fmt.Fprint(w, "[]")
+		case "/api/v2/torrents/add":
+			adds++
+			fmt.Fprint(w, `{"pending_count":1}`)
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, "", "")
+	hash := strings.Repeat("a", 40)
+	if _, err := client.Add("https://nyaa.si/download/123.torrent", "", "", hash, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Add("magnet:?xt=urn:btih:"+strings.ToUpper(hash), "", "", "", ""); !errors.Is(err, ErrDuplicate) || adds != 1 {
+		t.Errorf("second add before the transfer appeared, adds %d, err %v", adds, err)
+	}
+	if _, err := client.Add("magnet:?xt=urn:btih:"+hash, "", "", strings.Repeat("b", 40), ""); err == nil {
+		t.Error("download link and claimed identity disagree")
+	}
+}

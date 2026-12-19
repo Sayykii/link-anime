@@ -64,14 +64,23 @@ func (p *Poller) process(rule models.RSSRule, results []models.NyaaResult) error
 			p.announce(m)
 			continue
 		}
-		if err := p.submit(m); err != nil {
+		if err := p.submit(m, rule); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (p *Poller) submit(m models.RSSMatch) error {
+func (p *Poller) submit(m models.RSSMatch, rule models.RSSRule) error {
+	exists, err := p.localEpisodes(rule)
+	if err != nil {
+		return err
+	}
+	n := EpisodeNumber(m.Title)
+	if rule.MediaType == "movie" && len(exists) > 0 || n > 0 && exists[n] {
+		return p.change(m, "skipped", "Already in the library")
+	}
+
 	c := p.getQbit()
 	if c == nil || !c.IsConfigured() {
 		return p.change(m, "pending", "Configure qBittorrent, then approve this download")
@@ -141,14 +150,6 @@ func (p *Poller) Act(id int64, status, action string) error {
 		if m.URL == "" {
 			return fmt.Errorf("older match has no saved URL, search for it in Downloads")
 		}
-		exists, err := localEpisodes(p.destination(*rule))
-		if err != nil {
-			return err
-		}
-		n := EpisodeNumber(m.Title)
-		if rule.MediaType == "movie" && len(exists) > 0 || n > 0 && exists[n] {
-			return p.change(m, "skipped", "Already in the library")
-		}
 		if key := transferKey(m.Title); key != "" {
 			if c := p.getQbit(); c != nil && c.IsConfigured() {
 				items, err := c.ListTorrents("")
@@ -162,7 +163,7 @@ func (p *Poller) Act(id int64, status, action string) error {
 				}
 			}
 		}
-		return p.submit(m)
+		return p.submit(m, *rule)
 	}
 	if action == "retry" && (status == "transfer_failed" || status == "link_failed") {
 		c := p.getQbit()
@@ -176,7 +177,7 @@ func (p *Poller) Act(id int64, status, action string) error {
 		t, found := findTorrent(m, items)
 		if !found {
 			if status == "transfer_failed" && m.URL != "" {
-				return p.submit(m)
+				return p.submit(m, *rule)
 			}
 			return fmt.Errorf("torrent not found, review the download manually")
 		}

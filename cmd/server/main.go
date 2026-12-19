@@ -94,11 +94,7 @@ func main() {
 	}
 
 	// Create RSS poller (getter func reads server.Qbit so reinitClients updates are reflected)
-	poller := rss.NewPoller(hub, server.Qbit.Load, 15*time.Minute)
-	poller.Background = server.Maintenance.RLocker()
-	poller.MediaDir = func() string { return settingOr("media_dir", cfg.MediaDir) }
-	poller.MoviesDir = func() string { return settingOr("movies_dir", cfg.MoviesDir) }
-	poller.Category = func() string { return settingOr("qbit_category", cfg.QbitCategory) }
+	poller := server.NewRSSPoller()
 	server.Poller = poller
 
 	// Create download monitor (polls qBit every 5s, broadcasts progress via WS)

@@ -13,6 +13,7 @@ import (
 	"link-anime/internal/models"
 	"link-anime/internal/nyaa"
 	"link-anime/internal/qbit"
+	"link-anime/internal/scanner"
 	"link-anime/internal/ws"
 )
 
@@ -33,6 +34,7 @@ type Poller struct {
 	Background sync.Locker
 	Link       func(models.RSSRule, string) error
 	Category   func() string
+	Index      *scanner.Index
 	MediaDir   func() string
 	MoviesDir  func() string
 }
@@ -43,6 +45,7 @@ func NewPoller(hub *ws.Hub, getQbit QbitGetter, interval time.Duration) *Poller 
 		interval = 15 * time.Minute
 	}
 	return &Poller{
+		Index:    scanner.NewIndex(""),
 		hub:      hub,
 		getQbit:  getQbit,
 		interval: interval,
