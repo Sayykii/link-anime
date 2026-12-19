@@ -15,6 +15,7 @@ import {
   Rss,
   Activity,
   ListVideo,
+  BadgeCheck,
   Wrench,
   History,
   Settings,
@@ -52,6 +53,7 @@ function handleLogoClick() {
 const navItems = [
   { name: 'Dashboard', path: '/', icon: LayoutDashboard },
   { name: 'Library', path: '/library', icon: Library },
+  { name: 'Release quality', path: '/quality', icon: BadgeCheck },
   { name: 'Missing episodes', path: '/missing', icon: ListVideo },
   { name: 'Link', path: '/link', icon: Link },
   { name: 'Downloads', path: '/downloads', icon: Download },

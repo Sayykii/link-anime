@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { ArrowLeft, ArrowUpRight, FolderOpen, Loader2, RefreshCw, Search, Tv } from 'lucide-vue-next'
+import { BadgeCheck, ArrowLeft, ArrowUpRight, FolderOpen, Loader2, RefreshCw, Search, Tv } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { useApi } from '@/composables/useApi'
 import { seriesType, unidentified } from '@/lib/collection'
@@ -89,7 +89,10 @@ onMounted(() => load())
       <Button variant="ghost" size="sm" class="-ml-2" as-child><RouterLink to="/library"><ArrowLeft /> Library</RouterLink></Button>
       <div class="flex gap-2">
         <Button v-if="series" variant="outline" size="sm" as-child>
-          <RouterLink :to="{ path: '/downloads', query: { tab: 'nyaa', q: series.Name } }"><Search /> Search Nyaa</RouterLink>
+          <RouterLink :to="{ path: '/quality', query: { series: id } }" aria-label="Release quality"><BadgeCheck /><span class="hidden sm:inline">Quality</span></RouterLink>
+        </Button>
+        <Button v-if="series" variant="outline" size="sm" as-child>
+          <RouterLink :to="{ path: '/downloads', query: { tab: 'nyaa', q: series.Name } }" aria-label="Search Nyaa"><Search /><span class="hidden min-[380px]:inline">Search Nyaa</span></RouterLink>
         </Button>
         <Button size="icon-sm" variant="outline" aria-label="Refresh series" :disabled="refreshing" @click="load(true)">
           <RefreshCw :class="{ 'animate-spin': refreshing }" />

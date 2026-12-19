@@ -41,6 +41,15 @@ test('season cues and duplicate assignments share one row without inferring an e
   for (const q of ['alternate', 'SHORE', 'original']) expect(matchesQuery(review[0]!, q)).toBe(true)
 })
 
+test('keeping two releases clears only the duplicate reminder', () => {
+  const reviewed = { ...match, reviewed: true, duplicates: ['/shows/Blue/alternate.mkv'] }
+  expect(needsReview(reviewed)).toBe(false)
+  expect(findings(health(file), [reviewed]).review).toHaveLength(0)
+  const { review } = findings(health({ ...file, filenameSeason: 2 }), [reviewed])
+  expect(review[0]!.labels).toEqual(['Check season'])
+  expect(needsReview({ ...reviewed, status: 'different' })).toBe(true)
+})
+
 test('separate unmanaged videos from stale paths and include Shoko-only files', () => {
   const report = health({ ...file, status: 'missing-both' })
   report.issues = [

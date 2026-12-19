@@ -15,18 +15,19 @@ import (
 
 // Client is a Shoko Server API client.
 type Client struct {
-	baseURL      string
-	apiKey       string
-	client       *http.Client
-	actionMu     sync.Mutex
-	importID     string
-	catalogMu    sync.Mutex
-	catalog      []SeriesSummary
-	catalogUntil time.Time
-	foldersMu    sync.Mutex
-	files        []shokoFile
-	folders      SeriesFolderMap
-	foldersUntil time.Time
+	baseURL       string
+	apiKey        string
+	client        *http.Client
+	actionMu      sync.Mutex
+	importID      string
+	catalogMu     sync.Mutex
+	catalog       []SeriesSummary
+	catalogUntil  time.Time
+	foldersMu     sync.Mutex
+	files         []shokoFile
+	filesDetailed bool
+	folders       SeriesFolderMap
+	foldersUntil  time.Time
 }
 
 // New creates a new Shoko client.

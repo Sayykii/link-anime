@@ -19,6 +19,7 @@ import {
   Rss,
   Activity,
   ListVideo,
+  BadgeCheck,
   Wrench,
   History,
   Settings,
@@ -34,6 +35,7 @@ const library = useLibraryStore()
 const navigationItems = [
   { name: 'Dashboard', path: '/', icon: LayoutDashboard },
   { name: 'Library', path: '/library', icon: Library },
+  { name: 'Release quality', path: '/quality', icon: BadgeCheck },
   { name: 'Missing episodes', path: '/missing', icon: ListVideo },
   { name: 'Link Wizard', path: '/link', icon: Link },
   { name: 'Downloads', path: '/downloads', icon: Download },

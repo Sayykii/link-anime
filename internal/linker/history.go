@@ -111,6 +111,58 @@ func (r Roots) Undo(batch string, ids []int64) (*models.LinkResult, error) {
 	}
 	operations.Lock()
 	defer operations.Unlock()
+	return r.undoLocked(batch, ids)
+}
+
+// ReviewedLink describes one physical link observed during an inspection.
+type ReviewedLink struct {
+	ID                  int64
+	Batch, Path, Source string
+	Size                int64
+}
+
+// UndoAlternate rechecks both versions under the same lock used by link,
+// repair and undo. Never remove a link on the strength of Shoko IDs alone.
+func (r Roots) UndoAlternate(keep, remove ReviewedLink) error {
+	operations.Lock()
+	defer operations.Unlock()
+	check := func(want ReviewedLink) (os.FileInfo, error) {
+		files, err := historyFiles(want.Batch)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if f.ID == want.ID && f.FilePath == want.Path && f.SourcePath == want.Source && r.status(f) == "linked" {
+				info, err := os.Lstat(f.FilePath)
+				if err == nil && info.Mode().IsRegular() && info.Size() == want.Size {
+					return info, nil
+				}
+			}
+		}
+		return nil, errors.New("a hardlink changed, refresh before comparing releases again")
+	}
+	first, err := check(keep)
+	if err != nil {
+		return err
+	}
+	second, err := check(remove)
+	if err != nil {
+		return err
+	}
+	if os.SameFile(first, second) {
+		return errors.New("both paths lead to the same file")
+	}
+	result, err := r.undoLocked(remove.Batch, []int64{remove.ID})
+	if err != nil {
+		return err
+	}
+	if result.Linked != 1 {
+		return errors.New("could not safely undo this link")
+	}
+	return nil
+}
+
+func (r Roots) undoLocked(batch string, ids []int64) (*models.LinkResult, error) {
 	files, err := historyFiles(batch)
 	if err != nil {
 		return nil, err

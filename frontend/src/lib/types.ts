@@ -473,7 +473,48 @@ export interface Gap {
   date: string | null
 }
 
+export interface FileQuality {
+  width?: number
+  height?: number
+  resolution?: string
+  codec?: string
+  bitDepth?: number
+  bitRate?: number
+  videoRate?: boolean
+  audio?: string[]
+  subtitles?: string[]
+  audioTracks?: number
+  subtitleTracks?: number
+  unknownAudio?: boolean
+  group?: string
+  groupName?: string
+  source?: string
+  originalName?: string
+  version?: number
+  corrupted?: boolean
+  deprecated?: boolean
+  partial?: boolean
+}
+
+export interface QualityProfile {
+  minimum: number
+  groups: string[]
+  codecs: string[]
+  sources: string[]
+  audio: string[]
+  dual: boolean
+}
+
+export interface ReleaseChoice {
+  series: number
+  episode: number
+  files: number[]
+  keep: number | null
+}
+
 export interface ShokoReview {
+  quality?: FileQuality
+  reviewed?: boolean
   linkId?: number
   linkStatus?: FileState | 'untracked'
   source?: string
@@ -485,7 +526,7 @@ export interface ShokoReview {
   path: string
   batch?: string
   status: 'unrecognized' | 'recognized' | 'different' | 'not-found' | 'missing-local' | 'ignored' | 'ambiguous' | 'size-mismatch' | 'unverified'
-  matches: { series: number; episode: number; name: string; type?: string; title?: string; number?: number }[]
+  matches: { series: number; episode: number; keep?: number; placements?: SeasonEpisode[]; name: string; type?: string; title?: string; number?: number }[]
   duplicates?: string[]
   expected?: string
   revision?: string

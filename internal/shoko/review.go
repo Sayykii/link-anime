@@ -24,31 +24,35 @@ type LocalLink struct {
 	Recent                        bool
 }
 type FileReview struct {
-	SeasonConfirmed bool        `json:"seasonConfirmed,omitempty"`
-	Source          string      `json:"source,omitempty"`
-	LinkID          int64       `json:"linkId,omitempty"`
-	LinkStatus      string      `json:"linkStatus,omitempty"`
-	FilenameSeason  *int        `json:"filenameSeason,omitempty"`
-	Size            int64       `json:"size,omitempty"`
-	ExpectedID      int         `json:"expectedId,omitempty"`
-	Recent          bool        `json:"-"`
-	ID              int         `json:"id"`
-	Batch           string      `json:"batch,omitempty"`
-	Path            string      `json:"path"`
-	Status          string      `json:"status"`
-	Expected        string      `json:"expected,omitempty"`
-	Matches         []Reference `json:"matches"`
-	Revision        string      `json:"revision,omitempty"`
-	Locations       int         `json:"locations"`
-	Duplicates      []string    `json:"duplicates,omitempty"`
+	Reviewed        bool         `json:"reviewed,omitempty"`
+	Quality         *FileQuality `json:"quality,omitempty"`
+	SeasonConfirmed bool         `json:"seasonConfirmed,omitempty"`
+	Source          string       `json:"source,omitempty"`
+	LinkID          int64        `json:"linkId,omitempty"`
+	LinkStatus      string       `json:"linkStatus,omitempty"`
+	FilenameSeason  *int         `json:"filenameSeason,omitempty"`
+	Size            int64        `json:"size,omitempty"`
+	ExpectedID      int          `json:"expectedId,omitempty"`
+	Recent          bool         `json:"-"`
+	ID              int          `json:"id"`
+	Batch           string       `json:"batch,omitempty"`
+	Path            string       `json:"path"`
+	Status          string       `json:"status"`
+	Expected        string       `json:"expected,omitempty"`
+	Matches         []Reference  `json:"matches"`
+	Revision        string       `json:"revision,omitempty"`
+	Locations       int          `json:"locations"`
+	Duplicates      []string     `json:"duplicates,omitempty"`
 }
 type Reference struct {
-	Series  int    `json:"series"`
-	Name    string `json:"name"`
-	Episode int    `json:"episode"`
-	Number  *int   `json:"number,omitempty"`
-	Type    string `json:"type,omitempty"`
-	Title   string `json:"title,omitempty"`
+	Keep       *int            `json:"keep,omitempty"`
+	Placements []SeasonEpisode `json:"placements,omitempty"`
+	Series     int             `json:"series"`
+	Name       string          `json:"name"`
+	Episode    int             `json:"episode"`
+	Number     *int            `json:"number,omitempty"`
+	Type       string          `json:"type,omitempty"`
+	Title      string          `json:"title,omitempty"`
 }
 
 func normalizePath(path string) string {
@@ -95,7 +99,7 @@ func (c *Client) Inspection(links []LocalLink, overrides map[string]int, refresh
 }
 
 func (c *Client) matchFiles(links []LocalLink, overrides map[string]int, refresh, all bool) ([]FileReview, error) {
-	folders, files, err := c.fileIndex(refresh)
+	folders, files, err := c.fileIndex(refresh, all)
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +172,9 @@ func (c *Client) matchFiles(links []LocalLink, overrides map[string]int, refresh
 				for i := range candidates {
 					f := files[i]
 					row = f.review(c.baseURL, names)
+					if all {
+						row.Quality = &f.quality
+					}
 					row.Path = l.Path
 					row.Batch = l.Batch
 					if expected > 0 && row.Status == "recognized" {
@@ -201,6 +208,9 @@ func (c *Client) matchFiles(links []LocalLink, overrides map[string]int, refresh
 			continue
 		}
 		row := f.review(c.baseURL, names)
+		if all {
+			row.Quality = &f.quality
+		}
 		row.Path = f.Locations[0].RelativePath
 		rows = append(rows, row)
 	}
@@ -219,7 +229,41 @@ func (c *Client) matchFiles(links []LocalLink, overrides map[string]int, refresh
 }
 
 func (row FileReview) NeedsReview() bool {
-	return row.Status != "ignored" && (row.Status != "recognized" || len(row.Duplicates) > 0)
+	return row.Status != "ignored" && (row.Status != "recognized" || len(row.Duplicates) > 0 && !row.Reviewed)
+}
+
+// Avoid retaining episode artwork and descriptions for the entire server.
+type localEpisode struct {
+	IDs   ShokoEpIDs
+	TMDB  *EpisodePlacements
+	AniDB *struct {
+		Number int `json:"EpisodeNumber"`
+		Title  string
+		Type   string
+	}
+}
+
+func (c *Client) localEpisodes(sources string) (map[int]localEpisode, error) {
+	episodes := map[int]localEpisode{}
+	read := 0
+	for page := 1; ; page++ {
+		var data listResult[localEpisode]
+		path := fmt.Sprintf("/api/v3/Episode?includeMissing=False&includeUnaired=True&includeDataFrom=%s&pageSize=500&page=%d", sources, page)
+		if err := c.request("GET", path, nil, &data); err != nil {
+			return nil, fmt.Errorf("could not verify Shoko episodes: %w", err)
+		}
+		for _, ep := range data.List {
+			episodes[ep.IDs.ID] = ep
+		}
+		read += len(data.List)
+		if read >= data.Total {
+			break
+		}
+		if len(data.List) == 0 {
+			return nil, fmt.Errorf("incomplete Shoko episode list")
+		}
+	}
+	return episodes, nil
 }
 
 // Compare against the local episode index once per review, never once per
@@ -244,39 +288,19 @@ func (c *Client) verifyEpisodes(rows []FileReview) error {
 	}
 	sources := "AniDB"
 	for _, row := range rows {
-		if row.FilenameSeason != nil && row.Status == "recognized" && !row.SeasonConfirmed {
+		if row.Quality != nil || row.FilenameSeason != nil && row.Status == "recognized" && !row.SeasonConfirmed {
 			sources += ",TMDB"
 			break
 		}
 	}
-	// Avoid retaining episode artwork and descriptions for the entire server.
-	type localEpisode struct {
-		IDs   ShokoEpIDs
-		TMDB  *EpisodePlacements
-		AniDB *struct {
-			Number int `json:"EpisodeNumber"`
-			Title  string
-			Type   string
-		}
+	episodes, err := c.localEpisodes(sources)
+	if err != nil && sources != "AniDB" {
+		// Season placements are optional. A server without TMDB support
+		// can still verify the exact episode IDs and AniDB numbers.
+		episodes, err = c.localEpisodes("AniDB")
 	}
-	episodes := map[int]localEpisode{}
-	read := 0
-	for page := 1; ; page++ {
-		var data listResult[localEpisode]
-		path := fmt.Sprintf("/api/v3/Episode?includeMissing=False&includeUnaired=True&includeDataFrom=%s&pageSize=500&page=%d", sources, page)
-		if err := c.request("GET", path, nil, &data); err != nil {
-			return fmt.Errorf("could not verify Shoko episodes: %w", err)
-		}
-		for _, ep := range data.List {
-			episodes[ep.IDs.ID] = ep
-		}
-		read += len(data.List)
-		if read >= data.Total {
-			break
-		}
-		if len(data.List) == 0 {
-			return fmt.Errorf("incomplete Shoko episode list")
-		}
+	if err != nil {
+		return err
 	}
 	for i := range rows {
 		row := &rows[i]
@@ -294,13 +318,16 @@ func (c *Client) verifyEpisodes(rows []FileReview) error {
 				continue
 			}
 			confirmed = confirmed && ep.TMDB.confirmsSeason(season)
+			if row.Quality != nil && ep.TMDB != nil {
+				ref.Placements = ep.TMDB.Episodes
+			}
 			if ep.AniDB != nil {
 				ref.Number = &ep.AniDB.Number
 				ref.Type = ep.AniDB.Type
 				ref.Title = ep.AniDB.Title
 			}
 			for other := range byEpisode[key{ref.Series, ref.Episode}] {
-				if rows[other].Path != row.Path {
+				if rows[other].Path != row.Path && (row.ID == 0 || rows[other].ID != row.ID) {
 					others[rows[other].Path] = true
 				}
 			}

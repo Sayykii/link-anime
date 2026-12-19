@@ -1,7 +1,6 @@
 package shoko
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -17,6 +16,8 @@ type SeriesFolderMap map[string]int // folderName → shokoSeriesID
 
 // shokoFile represents a file in the Shoko API.
 type shokoFile struct {
+	// Extra media fields must not affect the correction revision.
+	quality   FileQuality
 	Size      int64
 	IsIgnored bool
 	ID        int               `json:"ID"`
@@ -50,68 +51,49 @@ func addMatch(index map[string]int, key string, id int) {
 }
 
 func (c *Client) BuildFolderMap(refresh bool) (SeriesFolderMap, error) {
-	folders, _, err := c.fileIndex(refresh)
+	folders, _, err := c.fileIndex(refresh, false)
 	return folders, err
 }
 
-func (c *Client) fileIndex(refresh bool) (SeriesFolderMap, []shokoFile, error) {
+func (c *Client) fileIndex(refresh, details bool) (SeriesFolderMap, []shokoFile, error) {
 	c.foldersMu.Lock()
 	defer c.foldersMu.Unlock()
-	if !refresh && time.Now().Before(c.foldersUntil) {
+	if !refresh && (!details || c.filesDetailed) && time.Now().Before(c.foldersUntil) {
 		return c.folders, c.files, nil
 	}
-	var all []shokoFile
+	all, err := c.readFiles(details)
+	if err != nil && details {
+		// Optional media data must never block file review on older servers.
+		all, err = c.readFiles(false)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
 	result := make(SeriesFolderMap)
-	read := 0
-	const pageSize = 500
-	for page := 1; ; page++ {
-		path := fmt.Sprintf("/api/v3/File?pageSize=%d&page=%d&include=XRefs", pageSize, page)
-		resp, err := c.doRequest("GET", path, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		if resp.StatusCode != 200 {
-			resp.Body.Close()
-			return nil, nil, fmt.Errorf("Shoko file list returned status %d", resp.StatusCode)
-		}
-		var files listResult[shokoFile]
-		err = json.NewDecoder(resp.Body).Decode(&files)
-		resp.Body.Close()
-		if err != nil {
-			return nil, nil, fmt.Errorf("decode Shoko files: %w", err)
-		}
-		all = append(all, files.List...)
-		for _, file := range files.List {
-			for _, location := range file.Locations {
-				relative := strings.TrimLeft(strings.ReplaceAll(location.RelativePath, "\\", "/"), "/")
-				parts := strings.Split(relative, "/")
-				if len(parts) < 2 {
-					continue
-				}
-				folder := parts[len(parts)-2]
-				season := ""
-				if len(parts) >= 3 && scanner.LibrarySeasonNumber(folder) >= 0 {
-					folder = parts[len(parts)-3]
-					season = folder + "/" + parts[len(parts)-2]
-				}
-				for _, xref := range file.SeriesIDs {
-					if id := xref.SeriesID.ID; id != nil && *id > 0 {
-						addMatch(result, folder, *id)
-						if season != "" {
-							addMatch(result, season, *id)
-						}
+	for _, file := range all {
+		for _, location := range file.Locations {
+			relative := strings.TrimLeft(strings.ReplaceAll(location.RelativePath, "\\", "/"), "/")
+			parts := strings.Split(relative, "/")
+			if len(parts) < 2 {
+				continue
+			}
+			folder := parts[len(parts)-2]
+			season := ""
+			if len(parts) >= 3 && scanner.LibrarySeasonNumber(folder) >= 0 {
+				folder = parts[len(parts)-3]
+				season = folder + "/" + parts[len(parts)-2]
+			}
+			for _, xref := range file.SeriesIDs {
+				if id := xref.SeriesID.ID; id != nil && *id > 0 {
+					addMatch(result, folder, *id)
+					if season != "" {
+						addMatch(result, season, *id)
 					}
 				}
 			}
 		}
-		read += len(files.List)
-		if read >= files.Total {
-			break
-		}
-		if len(files.List) == 0 {
-			return nil, nil, fmt.Errorf("incomplete Shoko file list")
-		}
 	}
+	c.filesDetailed = details
 	c.files = all
 	c.folders = result
 	c.foldersUntil = time.Now().Add(2 * time.Minute)

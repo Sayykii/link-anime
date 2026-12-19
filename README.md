@@ -13,6 +13,7 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 - **Downloads** groups loose episodes by title and shows which releases are partially linked
 - **Link wizard** suggests existing folders, previews a batch of downloads and lets you correct each destination
 - **Library** lets you browse posters or a list, search alternate titles, compare season coverage and inspect the files behind an episode
+- **Release quality** compares alternate versions, saves your preferences and suggests upgrades for manual review
 - **Hardlink safety** — warns before removing files that are the last remaining copy (nlink=1)
 - **History** groups links by batch and lets you undo a whole batch or individual files
 - **Repair center** compares local hardlinks and Shoko matches, previews individual repairs and lets you undo local changes
@@ -57,6 +58,17 @@ Open a title to see its alternate names, dates, studios, genres, rating and rela
 - Choose **Grid** or **Titles** and select an episode to see its status, files, download paths and hardlink checks. Regular episodes, specials and credits have separate totals. An unambiguous TMDB placement supplies the season number. The episode dialog also shows the original AniDB number. Ambiguous placements keep the AniDB number.
 - **Files and matches** lists files linked to the series or its local folders. **Review link** opens that file in the Repair center. Files outside link-anime history have no recorded download to check. Several files for one episode can be intentional alternate releases.
 - **Identify file** or **Review match** opens the current Shoko assignment. Search for a series, choose an episode or special, then review and confirm the proposed assignment. **Rescan file** also requires confirmation. These operations affect Shoko and all locations of the Shoko file. Only a verified file reference can be edited. Use Shoko's own editor to replace a multi-episode mapping.
+
+## Comparing releases and finding upgrades
+
+Open **Release quality** in the sidebar or from a Library title. **All** groups verified Shoko files by series and episode. Multiple locations for one Shoko file count as one version. **Details** shows resolution, codec, bit depth, group, source, audio languages, subtitles, bitrate and size. An asterisk marks a filename or release title estimate. Unknown fields alone never trigger upgrade suggestions.
+
+1. **Global preferences** starts with a 1080p minimum and accepts any group, codec, source or language. Choose **Any resolution** to disable the minimum. List preferred groups in order, choose any acceptable codecs and sources, and enter every required audio language. The dual audio setting requires at least two languages.
+2. Select an anime and edit its preferences to save a separate profile. **Use global preferences** removes that override. Changing profiles leaves RSS rules, downloads and library files untouched.
+3. **Duplicates → Compare** shows two versions side by side. Pick A or B, or keep all versions. A saved choice clears the duplicate reminder for that set of releases. Clear the choice to review it again. A new version also reopens the review.
+4. **Upgrades** explains why every known version of an episode falls short. **Search Nyaa** opens an editable search. Compare the result against your current copy and verify the episode and any batch contents. Only **Confirm download** submits the torrent to qBittorrent. Use **Link** to review its destination separately after completion.
+
+Choosing a preferred version keeps all files. **Review unlink** is a separate, optional action for two tracked hardlinks, each assigned to one episode at a single location. Check the paths before confirming. The app verifies the saved choice, Shoko assignments and both links again. It removes only the selected library link and keeps both downloads. Shoko may still list the old path until its next scan. Use **Link** to add the download back.
 
 ## Finding and tracking episodes
 

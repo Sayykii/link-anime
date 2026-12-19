@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import ReleaseLinks from '@/components/quality/ReleaseLinks.vue'
 import { CircleCheck, FolderSync, Loader2, RefreshCw, Search, Undo2, X } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import { useRouter } from 'vue-router'
@@ -198,6 +199,7 @@ onMounted(scan)
           <Button v-for="action in row.actions" :key="action" size="sm" :disabled="checking"
             :variant="action === 'restore' || action === 'reconnect' ? 'default' : 'outline'"
             @click="selection = { file: row.file!, action }">{{ actionLabels[action] }}</Button>
+          <ReleaseLinks v-if="row.shoko?.duplicates?.length" :file="row.shoko" />
           <Button v-if="row.shoko?.id && row.shoko.status !== 'ignored'" size="sm" :disabled="comparing" variant="outline" @click="correction = row.shoko">
             {{ needsReview(row.shoko) ? 'Review match' : 'Edit match' }}
           </Button>

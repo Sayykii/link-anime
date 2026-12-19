@@ -8,7 +8,7 @@ export const shokoLabels = {
 }
 
 export function needsReview(file: ShokoReview) {
-  return file.status !== 'ignored' && (file.status !== 'recognized' || !!file.duplicates?.length)
+  return file.status !== 'ignored' && (file.status !== 'recognized' || (!file.reviewed && !!file.duplicates?.length))
 }
 
 export function episodeLabel(match: ShokoReview['matches'][number]) {
@@ -36,7 +36,7 @@ export interface Finding {
 function shokoIssues(row: ShokoReview) {
   const labels = []
   if (needsReview(row) && row.status !== 'recognized') labels.push(shokoLabels[row.status])
-  if (row.duplicates?.length) labels.push('Duplicate episode')
+  if (row.duplicates?.length && !row.reviewed) labels.push('Duplicate episode')
   return labels
 }
 

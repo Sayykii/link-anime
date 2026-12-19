@@ -68,6 +68,15 @@ func migrate() error {
 			season INTEGER NOT NULL,
 			PRIMARY KEY (title, source_season, source_kind)
 		)`,
+		`CREATE TABLE IF NOT EXISTS quality_profiles (
+			server TEXT NOT NULL, series_id INTEGER NOT NULL, profile TEXT NOT NULL,
+			PRIMARY KEY(server, series_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS release_choices (
+			server TEXT NOT NULL, series_id INTEGER NOT NULL, episode_id INTEGER NOT NULL,
+			files TEXT NOT NULL, keep_id INTEGER NOT NULL,
+			PRIMARY KEY(server, series_id, episode_id)
+		)`,
 		`CREATE TABLE IF NOT EXISTS folder_matches (
 			server    TEXT NOT NULL,
 			path      TEXT NOT NULL,

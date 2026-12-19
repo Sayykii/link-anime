@@ -28,6 +28,7 @@ type Server struct {
 	Notifier atomic.Pointer[notify.Notifier]
 	Poller   *rss.Poller
 
+	qualityMu        sync.Mutex
 	importMu         sync.Mutex
 	importTimer      *time.Timer
 	verification     *time.Timer
@@ -85,6 +86,10 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 			r.Get("/history/batches/{id}", s.handleBatchFiles)
 			r.Post("/history/batches/{id}/undo", s.handleBatchUndo)
 			r.Get("/library/inspection", s.handleInspection)
+			r.Get("/library/quality/profiles", s.handleQualityProfiles)
+			r.Put("/library/quality/profiles/{id}", s.handleQualityProfile)
+			r.Put("/library/quality/choice", s.handleReleaseChoice)
+			r.Post("/library/quality/unlink", s.handleReleaseUnlink)
 			r.Get("/library/health", s.handleHealth)
 			r.Post("/library/repairs/preview", s.repairHandler(false))
 			r.Post("/library/repairs/apply", s.repairHandler(true))

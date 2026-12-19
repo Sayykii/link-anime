@@ -119,10 +119,21 @@ func (s *Server) fileReviews(c *shoko.Client, refresh, inspect bool) ([]shoko.Fi
 			links[i].Size = info.Size()
 		}
 	}
+	var rows []shoko.FileReview
 	if inspect {
-		return c.Inspection(links, overrides, refresh)
+		rows, err = c.Inspection(links, overrides, refresh)
+	} else {
+		rows, err = c.Review(links, overrides, refresh)
 	}
-	return c.Review(links, overrides, refresh)
+	if err != nil {
+		return nil, err
+	}
+	choices, err := database.ReleaseChoices(c.ServerURL())
+	if err != nil {
+		return nil, err
+	}
+	applyChoices(rows, choices)
+	return rows, nil
 }
 
 func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {

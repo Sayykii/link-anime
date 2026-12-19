@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { Check, Ellipsis, FolderOpen, Layers, ListVideo, Search, Star } from 'lucide-vue-next'
+import { BadgeCheck, Check, Ellipsis, FolderOpen, Layers, ListVideo, Search, Star } from 'lucide-vue-next'
 import type { LibraryFolder, SeriesSummary } from '@/lib/types'
 import { coverage, seriesType } from '@/lib/collection'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -75,6 +75,7 @@ function open(files = false) {
       <DropdownMenuContent align="end" :collision-padding="8" class="w-56">
         <DropdownMenuItem v-if="series" class="py-2.5" @select="open()"><Layers /> Episodes</DropdownMenuItem>
         <DropdownMenuItem v-if="series" class="py-2.5" @select="open(true)"><FolderOpen /> Files and matches</DropdownMenuItem>
+        <DropdownMenuItem v-if="series" class="py-2.5" @select="router.push({ path: '/quality', query: { series: series.id } })"><BadgeCheck /> Release quality</DropdownMenuItem>
         <DropdownMenuItem v-for="folder in folders" :key="folder.path" class="py-2.5" @select="emit('folder', folder.path)">
           <FolderOpen /> <span class="truncate">{{ folders.length === 1 ? 'Manage folder' : folder.name }}</span>
         </DropdownMenuItem>

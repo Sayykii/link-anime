@@ -7,6 +7,7 @@ import { episodeLabel, needsReview as issue, shokoLabels as labels } from '@/lib
 import { useApi } from '@/composables/useApi'
 import { useWebSocket } from '@/composables/useWebSocket'
 import type { ImportState, ShokoReview } from '@/lib/types'
+import ReleaseLinks from '@/components/quality/ReleaseLinks.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
@@ -131,7 +132,8 @@ useIntervalFn(() => { if (!document.hidden && active.value) check() }, 5000)
         <article v-for="file in visible.slice(0, limit)" :key="file.path + file.id" class="flex flex-wrap items-center gap-3 p-4 text-sm">
           <div class="min-w-0 flex-1 basis-72 space-y-1.5">
             <strong :class="issue(file) ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'">{{ labels[file.status] }}</strong>
-            <strong v-if="file.duplicates?.length" class="ml-2 text-amber-700 dark:text-amber-400">Duplicate episode</strong>
+            <strong v-if="file.reviewed" class="ml-2 text-teal-700 dark:text-teal-300">Versions reviewed</strong>
+            <strong v-else-if="file.duplicates?.length" class="ml-2 text-amber-700 dark:text-amber-400">Duplicate episode</strong>
             <code class="block wrap-anywhere text-xs">{{ file.path }}</code>
             <code v-for="other in file.duplicates" :key="other" class="block wrap-anywhere text-xs text-muted-foreground">Same episode · {{ other }}</code>
             <p v-if="file.expected && file.status === 'different'" class="wrap-anywhere text-xs">Expected {{ file.expected }}</p>
@@ -139,6 +141,7 @@ useIntervalFn(() => { if (!document.hidden && active.value) check() }, 5000)
               <Tv class="size-4 shrink-0" /> {{ episodeLabel(match) }}
             </RouterLink>
           </div>
+          <ReleaseLinks v-if="file.duplicates?.length" :file="file" />
           <Button v-if="file.id && file.status !== 'ignored'" size="sm" variant="outline" @click="chosen = file">Review match</Button>
           <Button v-else-if="file.status === 'missing-local'" size="sm" variant="outline" as-child><RouterLink to="/repairs">Review links</RouterLink></Button>
         </article>

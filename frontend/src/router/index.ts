@@ -39,6 +39,7 @@ const router = createRouter({
       name: 'rss',
       component: () => import('@/views/RSSView.vue'),
     },
+    { path: '/quality', name: 'quality', component: () => import('@/views/QualityView.vue') },
     { path: '/missing', name: 'missing', component: () => import('@/views/MissingView.vue') },
     { path: '/repairs', name: 'repairs', component: () => import('@/views/RepairCenterView.vue') },
     { path: '/activity', name: 'activity', component: () => import('@/views/ActivityView.vue') },

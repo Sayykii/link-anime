@@ -58,6 +58,47 @@ func runBatch(t *testing.T, r Roots, items ...models.LinkRequest) (string, []His
 	return batch.ID, files
 }
 
+func TestUndoAlternateRequiresTwoDistinctIntactHardlinks(t *testing.T) {
+	r := testLibrary(t)
+	makeLink := func(name string) ReviewedLink {
+		t.Helper()
+		batch, files := runBatch(t, r, models.LinkRequest{Source: name, Type: "series", Name: "Rain", Season: 1})
+		f := files[0]
+		info, err := os.Stat(f.FilePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ReviewedLink{ID: f.ID, Batch: batch, Path: f.FilePath, Source: f.SourcePath, Size: info.Size()}
+	}
+	first := video(t, r.Downloads, "a.mkv")
+	video(t, r.Downloads, "b.mkv")
+	if err := os.Link(first, filepath.Join(r.Downloads, "another.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	keep := makeLink("a.mkv")
+	alt := makeLink("b.mkv")
+	alias := makeLink("another.mkv")
+	if err := r.UndoAlternate(keep, alias); err == nil {
+		t.Fatal("allowed two paths to one inode")
+	}
+	stale := keep
+	stale.Size++
+	if err := r.UndoAlternate(stale, alt); err == nil {
+		t.Fatal("allowed changed size")
+	}
+	if err := os.Remove(keep.Source); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UndoAlternate(keep, alt); err == nil {
+		t.Fatal("allowed missing source for preferred release")
+	}
+	for _, path := range []string{keep.Path, alt.Source, alt.Path, alias.Source, alias.Path} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal("lost file after rejected request", err)
+		}
+	}
+}
+
 func TestBatchUndo(t *testing.T) {
 	r := testLibrary(t)
 	video(t, r.Downloads, "Pack/S01/01.mkv")

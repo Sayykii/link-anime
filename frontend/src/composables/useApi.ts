@@ -1,4 +1,4 @@
-import type { SeriesExtras, Decision, Activity, Gap, ShokoReview, ImportState, LinkBatch, HistoryFile, HealthReport, RepairRequest, RepairPlan, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
+import type { QualityProfile, ReleaseChoice, SeriesExtras, Decision, Activity, Gap, ShokoReview, ImportState, LinkBatch, HistoryFile, HealthReport, RepairRequest, RepairPlan, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
 
 export class ApiError extends Error {
   status: number
@@ -35,6 +35,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
 
   return data as T
+}
+
+function releasePreview({ id, linkId, path, source, revision }: ShokoReview) {
+  return { id, linkId, path, source, revision }
 }
 
 export function useApi() {
@@ -110,6 +114,14 @@ export function useApi() {
     shokoSeriesSearch: (q: string) => request<ShokoSeries[]>('GET', `/shoko/series/search?q=${encodeURIComponent(q)}`),
     shokoSeriesDetail: (id: number) => request<ShokoSeries>('GET', `/shoko/series/${id}`),
     seriesExtras: (id: number) => request<SeriesExtras>('GET', `/shoko/series/${id}/extras`),
+    qualityProfiles: () => request<Record<number, QualityProfile>>('GET', '/library/quality/profiles'),
+    saveQualityProfile: (series: number, profile: QualityProfile | null) =>
+      request<QualityProfile | null>('PUT', '/library/quality/profiles/' + series, profile),
+    chooseRelease: (choice: ReleaseChoice) => request<boolean>('PUT', '/library/quality/choice', choice),
+    unlinkRelease: (series: number, episode: number, keep: ShokoReview, remove: ShokoReview) =>
+      request<boolean>('POST', '/library/quality/unlink', {
+        series, episode, keep: releasePreview(keep), remove: releasePreview(remove),
+      }),
     inspection: (refresh = false) => request<ShokoReview[]>('GET', '/library/inspection?refresh=' + refresh),
     shokoSeriesEpisodes: (id: number, includeMissing = true) => request<ShokoEpisode[]>('GET', `/shoko/series/${id}/episodes?includeMissing=${includeMissing}&allTypes=true`),
     catalog: (refresh = false) => request<SeriesSummary[]>('GET', '/shoko/catalog?refresh=' + refresh),
