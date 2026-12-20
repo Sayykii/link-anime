@@ -116,6 +116,7 @@ func (s *Server) StartOperations() func() {
 	return func() {
 		close(stop)
 		<-done
+		s.downloads.close()
 		s.Tasks.Close()
 		// Stop delayed import work before the caller closes SQLite. A timer
 		// already waiting for the lock will see the detached client and exit.

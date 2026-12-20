@@ -236,6 +236,7 @@ func (c *Client) listTorrents(category, hashes string, retry bool) ([]models.Tor
 
 var hashPattern = regexp.MustCompile(`(?i)^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 var ErrDuplicate = errors.New("already in qBittorrent")
+var ErrAddUnknown = errors.New("could not confirm whether qBittorrent accepted the download")
 var errUnsupported = errors.New("unsupported qBittorrent method")
 
 func ValidHash(hash string) bool { return hashPattern.MatchString(hash) }
@@ -260,10 +261,16 @@ func (c *Client) post(method string, data url.Values) ([]byte, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		resp, err := c.client.PostForm(c.baseURL+"/api/v2/torrents/"+method, data)
 		if err != nil {
+			if method == "add" {
+				return nil, ErrAddUnknown
+			}
 			return nil, fmt.Errorf("qBittorrent %s request failed: %w", method, err)
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
 		resp.Body.Close()
+		if method == "add" && (err != nil || resp.StatusCode >= 500) {
+			return nil, ErrAddUnknown
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -313,14 +320,12 @@ func (c *Client) Add(link, category, savePath, hash, tag string) (string, error)
 		if !ValidHash(hash) {
 			return "", fmt.Errorf("invalid torrent identifier")
 		}
-		all, err := c.ListTorrents("")
+		all, err := c.FindTorrents([]string{hash})
 		if err != nil {
 			return "", err
 		}
-		for _, t := range all {
-			if strings.EqualFold(hash, t.Hash) {
-				return hash, ErrDuplicate
-			}
+		if len(all) > 0 {
+			return hash, ErrDuplicate
 		}
 	}
 	data := url.Values{"urls": {link}}
@@ -335,6 +340,9 @@ func (c *Client) Add(link, category, savePath, hash, tag string) (string, error)
 	}
 	body, err := c.post("add", data)
 	if err != nil {
+		if errors.Is(err, ErrAddUnknown) && hash != "" {
+			c.recent[hash] = time.Now().Add(90 * time.Second)
+		}
 		return "", err
 	}
 	value := strings.TrimSpace(string(body))
@@ -355,7 +363,13 @@ func (c *Client) Add(link, category, savePath, hash, tag string) (string, error)
 		Success int      `json:"success_count"`
 		Pending int      `json:"pending_count"`
 	}
-	if json.Unmarshal(body, &added) != nil || added.Success+added.Pending == 0 {
+	if json.Unmarshal(body, &added) != nil {
+		if hash != "" {
+			c.recent[hash] = time.Now().Add(90 * time.Second)
+		}
+		return "", ErrAddUnknown
+	}
+	if added.Success+added.Pending == 0 {
 		return "", fmt.Errorf("qBittorrent did not accept the download")
 	}
 	if len(added.IDs) == 1 && ValidHash(added.IDs[0]) {

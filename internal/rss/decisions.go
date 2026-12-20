@@ -134,19 +134,39 @@ func episodeKey(rule models.RSSRule, title string, n int) string {
 // Transfers started outside RSS have no match row. Compare only exact
 // normalized titles with a single matching episode and season.
 func transferKey(title string) string {
+	return TransferKeys(title)[0]
+}
+
+// TransferKeys keeps an unqualified episode number distinct from an explicit
+// S01 label. Only the former is evidence for a later season's absolute number.
+func TransferKeys(title string) [2]string {
 	n := EpisodeNumber(title)
 	if n == 0 {
-		return ""
+		return [2]string{}
 	}
 	parsed := parser.ParseReleaseName(title)
-	season := 1
 	if parsed.Season != nil {
-		season = *parsed.Season
+		return [2]string{transferPosition(parsed.Name, *parsed.Season, n)}
 	}
-	if parsed.Name == "" {
+	return [2]string{transferPosition(parsed.Name, 1, n), transferPosition(parsed.Name, -1, n)}
+}
+
+// VerifiedTransferKeys uses both positions supplied by Shoko. If a later
+// season restarts numbering, a bare number alone is too ambiguous.
+func VerifiedTransferKeys(title string, season, number, absolute int) [2]string {
+	name := parser.ParseReleaseName(title).Name
+	keys := [2]string{transferPosition(name, season, number)}
+	if absolute != number {
+		keys[1] = transferPosition(name, -1, absolute)
+	}
+	return keys
+}
+
+func transferPosition(name string, season, number int) string {
+	if name == "" || number < 1 {
 		return ""
 	}
-	return fmt.Sprintf("%s/%d/%d", strings.ToLower(parsed.Name), season, n)
+	return fmt.Sprintf("%s/%d/%d", strings.ToLower(name), season, number)
 }
 
 func (p *Poller) Preview(rule models.RSSRule, results []models.NyaaResult) ([]Decision, error) {

@@ -39,6 +39,7 @@ type Server struct {
 	scanWake       chan struct{}
 	Guides         *rankings.Manager
 	Tasks          *tasks.Queue
+	downloads      downloadQueue
 	started        time.Time
 
 	qualityMu        sync.Mutex
@@ -144,6 +145,9 @@ func NewRouter(s *Server, staticFS http.FileSystem) chi.Router {
 			r.Get("/nyaa/search", s.handleNyaaSearch)
 			r.With(sessionOnly).Post("/discovery/guides", s.handleGuides)
 			r.With(sessionOnly).Post("/discovery/transfers", s.handleDiscoveryTransfers)
+			r.With(sessionOnly).Get("/discovery/queue", s.handleDownloadQueue)
+			r.With(sessionOnly).Post("/discovery/queue", s.handleQueueDownloads)
+			r.With(sessionOnly).Post("/discovery/queue/retry", s.handleRetryDownloads)
 			r.With(sessionOnly).Get("/discovery/inbox", s.handleInbox)
 			r.With(sessionOnly).Put("/discovery/inbox", s.handleInboxMark)
 
