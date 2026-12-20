@@ -2,6 +2,7 @@ import { identify, parseIdentity, type Target } from './identity'
 import { placement, transferLabel } from './episodes'
 import { assess, type QualityEpisode } from './quality'
 import { basename, detectTitle, type Release } from './release'
+import type { EpisodeSlot } from './season'
 import type { Guides, NyaaResult, QualityProfile, RSSMatch, TorrentStatus, TransferMatches } from './types'
 
 export interface SearchContext {
@@ -9,11 +10,13 @@ export interface SearchContext {
   profile: QualityProfile
   guides?: Guides
   current?: QualityEpisode
+  slots?: EpisodeSlot[]
   library?: QualityEpisode[]
   pending?: RSSMatch[]
   transfers?: TorrentStatus[]
   otherCategories?: TransferMatches
   submitted?: ReadonlySet<string>
+  reservations?: ReadonlyMap<string, { title: string; label: string }>
   local?: string[]
   unchecked?: boolean
 }
@@ -79,6 +82,8 @@ function indexEvidence(ctx: SearchContext, results: NyaaResult[]) {
     }
     return { add, get, forTarget }
   }
+  const slots = bucket<EpisodeSlot>()
+  for (const slot of ctx.slots ?? []) slots.add(slot, slot.number, slot.target.number)
   const copies = bucket<QualityEpisode>()
   for (const entry of ctx.library ?? []) {
     copies.add(
@@ -96,26 +101,35 @@ function indexEvidence(ctx: SearchContext, results: NyaaResult[]) {
     if (t.releaseTitle) byTitle.set(t.releaseTitle, t)
     transfers.add(t, parseIdentity(t.releaseTitle || t.name).number)
   }
-  const pending = bucket<RSSMatch>()
   const waiting = new Map<string, RSSMatch>()
   const pendingTitles = new Set<string>()
   for (const match of ctx.pending ?? []) {
     if (match.status !== 'pending') continue
     if (match.infoHash) waiting.set(match.infoHash.toLowerCase(), match)
     pendingTitles.add(match.title)
-    pending.add(match, parseIdentity(match.title).number)
   }
   const downloads = bucket<string>()
   const names = new Map<string, string>()
+  const listings = new Map<string, string>()
+  const conflicts = new Set<string>()
+  for (const { title } of ctx.reservations?.values() ?? [])
+    names.set(title, 'Another release is already in the download queue')
   for (const name of ctx.local ?? []) names.set(name, 'Possible local download awaiting a link')
   for (const result of results) {
     const hash = releaseHash(result)
-    if (ctx.submitted?.has(hash || result.magnet) || ctx.otherCategories?.[hash]) {
+    if (hash) {
+      if (listings.has(hash) && listings.get(hash) !== result.title) conflicts.add(hash)
+      listings.set(hash, result.title)
+    }
+    if (ctx.submitted?.has(hash || result.magnet) || ctx.otherCategories?.[hash] || byHash.has(hash)) {
       names.set(result.title, 'Another release of this episode may already be in qBittorrent')
     }
+    if (waiting.has(hash)) pendingTitles.add(result.title)
   }
+  const approvals = bucket<string>()
+  for (const title of pendingTitles) approvals.add(title, parseIdentity(title).number)
   for (const name of names.keys()) downloads.add(name, parseIdentity(name).number)
-  return { copies, transfers, byHash, byTitle, pending, pendingTitles, waiting, downloads, names }
+  return { slots, copies, transfers, byHash, byTitle, approvals, pendingTitles, waiting, downloads, names, conflicts }
 }
 
 type Evidence = ReturnType<typeof indexEvidence>
@@ -182,7 +196,7 @@ function episodeTarget(target: Target, single: ReturnType<typeof parseIdentity>)
   if (target.movie || target.number != null || target.seasonal != null) return target
   return {
     ...target,
-    number: single.season == null ? single.number : undefined,
+    number: single.season == null || single.season === 1 ? single.number : undefined,
     season: single.season,
     seasonal: single.season == null ? undefined : single.number,
   }
@@ -220,20 +234,33 @@ function evaluate(result: NyaaResult, ctx: SearchContext, index: Evidence, order
         })
       : undefined
   const current = exact ? (ctx.current ?? (!uncertain && existing?.length === 1 ? existing[0] : undefined)) : undefined
-  const target = current ? lookupTarget(ctx, current) : episodeTarget(ctx.target, parsed)
+  const positions =
+    ctx.slots && exact && !ctx.target.movie && !parsed.special
+      ? index.slots.get(parsed.number).filter((slot) => identify(result.title, slot.target).kind === 'match')
+      : undefined
+  const slot = positions?.length === 1 ? positions[0] : undefined
+  const target = current ? lookupTarget(ctx, current) : (slot?.target ?? episodeTarget(ctx.target, parsed))
   const change = current ? compare(current, release, profile, guides) : undefined
   const queued = hash ? (index.byHash.get(hash) ?? ctx.otherCategories?.[hash]) : undefined
   const pending = index.waiting.get(hash)
+  const held = ctx.reservations?.get(hash)
   const blocked = queued
     ? transferLabel(queued) + ' in qBittorrent'
-    : ctx.submitted?.has(hash || result.magnet)
-      ? 'Submitted to qBittorrent'
-      : pending
-        ? 'Awaiting RSS approval'
-        : !result.magnet
-          ? 'No download link'
-          : ''
+    : held
+      ? held.label
+      : ctx.submitted?.has(hash || result.magnet)
+        ? 'Submitted to qBittorrent'
+        : pending
+          ? 'Awaiting RSS approval'
+          : !result.magnet
+            ? 'No download link'
+            : ''
   const warnings: string[] = []
+  if (index.conflicts.has(hash)) warnings.push('Conflicting titles for the same torrent')
+  if (positions && !slot) warnings.push('No unique Shoko episode. Check the numbering.')
+  if (slot?.owned && !current) warnings.push('Already in Shoko. File details unavailable.')
+  if (slot?.upcoming) warnings.push('Not yet aired')
+  if (slot?.reason) warnings.push(slot.reason)
   if (!result.seeders) warnings.push('No seeders reported')
   if (result.infoHash && !hash) warnings.push('Invalid torrent identifier')
   if (uncertain) warnings.push('Possible Shoko copy. Check episode numbering.')
@@ -241,7 +268,7 @@ function evaluate(result: NyaaResult, ctx: SearchContext, index: Evidence, order
   if (
     !pending &&
     (index.pendingTitles.has(result.title) ||
-      (exact && index.pending.forTarget(target).some((m) => identify(m.title, target).kind === 'match')))
+      (exact && index.approvals.forTarget(target).some((title) => identify(title, target).kind === 'match')))
   ) {
     warnings.push('Another release may be awaiting RSS approval')
   }
@@ -299,6 +326,7 @@ function evaluate(result: NyaaResult, ctx: SearchContext, index: Evidence, order
   ]
   return {
     result,
+    slot,
     hash,
     release,
     identity,
@@ -321,8 +349,29 @@ function evaluate(result: NyaaResult, ctx: SearchContext, index: Evidence, order
 
 export type Candidate = ReturnType<typeof evaluate>
 
-export function discover(results: NyaaResult[], context: SearchContext) {
+// A season can contain hundreds of episodes. Build the transfer, RSS and
+// library indexes just once, even when there are no results for a slot.
+export function episodeDiscovery(results: NyaaResult[], context: SearchContext) {
   const index = indexEvidence(context, results)
+  function existing(target: Target) {
+    const matches = (title: string) => identify(title, target).kind === 'match'
+    const transfer = index.transfers.forTarget(target).find((t) => matches(t.releaseTitle || t.name))
+    if (transfer) return { status: 'transfer', reason: transferLabel(transfer) + ' in qBittorrent' } as const
+    const download = index.downloads.forTarget(target).find(matches)
+    if (download) {
+      const local = context.local?.includes(download)
+      return { status: local ? 'local' : 'transfer', reason: index.names.get(download)! } as const
+    }
+    if (index.approvals.forTarget(target).some(matches))
+      return { status: 'pending', reason: 'Awaiting RSS approval' } as const
+  }
+  function rank(items: NyaaResult[], target: Target) {
+    return discover(items, { ...context, target, current: undefined }, index)
+  }
+  return { existing, rank }
+}
+
+export function discover(results: NyaaResult[], context: SearchContext, index = indexEvidence(context, results)) {
   const rows = results.map((item, i) => evaluate(item, context, index, i))
   rows.sort((a, b) => {
     for (let i = 0; i < a.rank.length; i++) {
