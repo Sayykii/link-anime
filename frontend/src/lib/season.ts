@@ -1,6 +1,14 @@
 import { episodeDiscovery, releaseHash, type Candidate, type SearchContext } from './discovery'
 import { episodeState } from './episodes'
-import { identify, parseIdentity, seriesTarget, type Target } from './identity'
+import {
+  episodeSearchTitle,
+  identify,
+  parseIdentity,
+  seriesTarget,
+  titleKey,
+  titleWithoutYear,
+  type Target,
+} from './identity'
 import type { NyaaResult, SeriesSummary, ShokoEpisode } from './types'
 
 export const queueLimit = 100
@@ -249,15 +257,22 @@ export function chooseEpisodes(plan: EpisodePlan[], group: string, overrides: Re
   return chosen
 }
 
-export function gapQueries(plan: EpisodePlan[], group = '') {
+export function gapQueries(plan: EpisodePlan[], group = '', searched?: string) {
+  const hint = searched ? parseIdentity(searched, true) : undefined
   const primary: string[] = []
   const fallback: string[] = []
   for (const { slot, status, choices } of plan) {
     const unavailable = status === 'ready' && group && !choices.some((c) => groupKey(c) === group.toLowerCase())
     if (slot.reason || (status !== 'missing' && status !== 'review' && !unavailable)) continue
-    const parsed = parseIdentity(slot.target.name, true)
-    const name = slot.season && parsed.season === slot.season && parsed.name ? parsed.name : slot.target.name
-    primary.push(name + ' ' + (slot.season ? code(slot) : padded(slot.number)))
+    // A season the user searched for may guide another lookup, but it
+    // must never change the placement used to approve the result.
+    let season = slot.season
+    if (!season && hint?.season && !hint.conflicting && !hint.pack && !hint.special) {
+      const base = titleWithoutYear(slot.target.name)
+      if (base && titleKey(hint.name) === titleKey(base)) season = hint.season
+    }
+    const name = episodeSearchTitle(slot.target.name, season)
+    primary.push(name + ' ' + (season ? code({ season, number: slot.number }) : padded(slot.number)))
     // Try all explicit positions first. Only try an absolute number supplied
     // by Shoko when the season search found no candidate at all.
     const n = slot.target.number

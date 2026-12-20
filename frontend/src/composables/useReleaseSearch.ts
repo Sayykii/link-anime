@@ -5,7 +5,7 @@ import { useWebSocket } from './useWebSocket'
 import { useTransfers } from '@/stores/transfers'
 import { useDownloadQueue } from '@/stores/downloadQueue'
 import { episodeSlots, quickChoices, type EpisodeSlot } from '@/lib/season'
-import { mergeResults } from '@/lib/episodeSearch'
+import { mergeResults, seasonSearch } from '@/lib/episodeSearch'
 import { discover, releaseHash, type SearchContext } from '@/lib/discovery'
 import { matchingSeries, queryTarget, seriesTarget } from '@/lib/identity'
 import { episodeCode } from '@/lib/episodes'
@@ -34,7 +34,10 @@ export function useReleaseSearch(props: SearchProps) {
   const source = ref('')
   let appliedSource = ''
   const searched = ref('')
-  const loading = ref(false)
+  const retryTerm = ref('')
+  const activeQuery = ref('')
+  const loading = computed(() => !!activeQuery.value)
+  const submitting = computed(() => loading.value && [activeQuery.value, retryTerm.value].includes(query.value.trim()))
   const checking = ref(false)
   const error = ref('')
   const notices = ref<string[]>([])
@@ -44,6 +47,9 @@ export function useReleaseSearch(props: SearchProps) {
   const otherCategories = shallowRef<TransferMatches>({})
   const context = shallowRef<SearchContext>()
   const series = shallowRef<SeriesSummary>()
+  const seasonTerms = computed(() =>
+    series.value && context.value ? seasonSearch(context.value.target, slots.value, props.planSeason) : undefined
+  )
   const episode = ref('')
   const custom = ref(false)
   const submitted = ref(new Set<string>())
@@ -92,10 +98,12 @@ export function useReleaseSearch(props: SearchProps) {
   })
 
   const evidence = computed<SearchContext | undefined>(() => {
-    const target = context.value
-    if (!target) return
+    const data = context.value
+    if (!data) return
+    const season = seasonTerms.value?.season
     return {
-      ...target,
+      ...data,
+      target: season && !data.target.season ? { ...data.target, season } : data.target,
       guides: guides.value,
       pending: pending.value,
       submitted: submitted.value,
@@ -108,9 +116,7 @@ export function useReleaseSearch(props: SearchProps) {
   })
   const rows = computed(() => (evidence.value ? discover(results.value, evidence.value) : []))
   const quick = computed(() =>
-    !props.entry && evidence.value && !evidence.value.unchecked
-      ? quickChoices(rows.value, evidence.value)
-      : []
+    !props.entry && evidence.value && !evidence.value.unchecked ? quickChoices(rows.value, evidence.value) : []
   )
 
   // A scoped library lookup should never replace the user's full inspection
@@ -199,7 +205,9 @@ export function useReleaseSearch(props: SearchProps) {
         warn('Current library files unavailable.')
       }
     }
-    if (key === revision) context.value = { ...data }
+    if (key !== revision) return
+    context.value = { ...data }
+    return show
   }
 
   async function otherTransfers(ids: string[]) {
@@ -237,16 +245,18 @@ export function useReleaseSearch(props: SearchProps) {
 
   function chooseSeries(id?: number) {
     manual.value = id
-    search(true)
+    search('rerank')
   }
 
-  async function search(reuseResults = false) {
+  async function search(mode: 'search' | 'rerank' | 'literal' = 'search') {
+    const reuseResults = mode === 'rerank'
     const term = reuseResults ? searched.value : query.value.trim()
     if (!term) return
+    if (mode === 'literal' && !locked.value && seasonTerms.value) manual.value = series.value?.id
     const key = ++revision
     resetGuides()
     checking.value = true
-    loading.value = !reuseResults
+    activeQuery.value = reuseResults ? '' : term
     if (!reuseResults) {
       results.value = []
       appliedSource = source.value
@@ -257,21 +267,35 @@ export function useReleaseSearch(props: SearchProps) {
     pending.value = []
     otherCategories.value = {}
     series.value = context.value = undefined
-    error.value = searched.value = episode.value = ''
+    error.value = searched.value = episode.value = retryTerm.value = ''
     custom.value = false
-    const evidence = Promise.all([scope(term, key), refreshPending(key)])
+    const scoped = scope(term, key)
+    const checks = Promise.all([scoped, refreshPending(key)])
     try {
-      const hits = reuseResults ? results.value : await api.searchNyaa(term, appliedSource || undefined)
+      let hits = reuseResults ? results.value : await api.searchNyaa(term, appliedSource || undefined)
       if (key !== revision) return
-      searched.value = term
+      // Only retry an empty, unmodified Shoko title. A custom search, an
+      // episode link or an explicit shortcut must keep its exact wording.
+      if (!hits.length && mode === 'search' && !props.episodeId && !props.entry) {
+        const show = await scoped
+        if (key !== revision) return
+        const retry = seasonTerms.value?.primary
+        if (retry && term === show?.name && query.value.trim() === term) {
+          retryTerm.value = retry
+          if (locked.value) query.value = retry
+          hits = await api.searchNyaa(retry, appliedSource || undefined)
+        }
+      }
+      if (key !== revision) return
+      searched.value = retryTerm.value || term
       results.value = hits
     } catch (e) {
       if (key === revision) error.value = e instanceof Error ? e.message : 'Nyaa search failed.'
     } finally {
-      if (key === revision) loading.value = false
+      if (key === revision) activeQuery.value = ''
     }
     if (key !== revision) return
-    await Promise.all([evidence, checkOtherCategories(key)])
+    await Promise.all([checks, checkOtherCategories(key)])
     if (key !== revision) return
     await loadGuides()
     if (key === revision) checking.value = false
@@ -290,7 +314,10 @@ export function useReleaseSearch(props: SearchProps) {
     chooseSeries,
     source,
     searched,
+    retryTerm,
+    seasonTerms,
     loading,
+    submitting,
     checking,
     error,
     notices,

@@ -1,6 +1,6 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useDownloadQueue } from '@/stores/downloadQueue'
-import { fillGaps } from '@/lib/episodeSearch'
+import { fillGaps, seasonSearch } from '@/lib/episodeSearch'
 import {
   chooseEpisodes,
   episodeRange,
@@ -95,7 +95,8 @@ export function useSeasonPicker(props: SeasonProps) {
     if (props.context.unchecked || props.paused) return []
     return gapQueries(
       gaps.value.filter((item) => !overrides.value.has(item.slot.key)),
-      group.value
+      group.value,
+      props.searched
     )
   })
   const remaining = computed(() => queries.value.filter((q) => !seen.value.has(q)).length)
@@ -130,17 +131,20 @@ export function useSeasonPicker(props: SeasonProps) {
     }
     try {
       if (single) {
-        const q = gapQueries([single], group.value)[0]
+        const q = gapQueries([single], group.value, props.searched)[0]
         if (q) {
           await load(q)
           if (!active.signal.aborted) seen.value.add(q)
         }
         return
       }
-      const broad = props.context.target.name
+      const seasonTitle = visible.value[0] && seasonSearch(visible.value[0].target)?.broad
+      const broad = seasonTitle ?? props.context.target.name
       const terms = () => {
         if (!queries.value.length) return []
-        return props.context.target.number || props.context.target.seasonal ? [broad, ...queries.value] : queries.value
+        return seasonTitle || props.context.target.number || props.context.target.seasonal
+          ? [broad, ...queries.value]
+          : queries.value
       }
       await fillGaps(terms, seen.value, load, active.signal)
     } catch (e) {

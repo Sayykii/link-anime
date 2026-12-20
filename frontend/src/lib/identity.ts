@@ -38,6 +38,21 @@ function names(s: SeriesTitle) {
 }
 
 const seasonMarker = /(?:^|\s)(?:s(?:eason)?\s*(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+season)(?=\s|$|e\d|[-+~–—])/i
+
+// A year distinguishes catalog entries. Only use the shorter title in
+// the scope of a later season, never as a global alias for the original.
+export function titleWithoutYear(name: string) {
+  const base = name.match(/^(.+?)\s+\((?:19|20)\d{2}\)$/)?.[1]
+  return base && !seasonMarker.test(base) ? base : undefined
+}
+
+export function episodeSearchTitle(name: string, season?: number) {
+  if (!season) return name
+  const marker = name.match(seasonMarker)
+  if (marker && Number(marker[1] ?? marker[2]) === season) return name.slice(0, marker.index).trim() || name
+  return season > 1 ? (titleWithoutYear(name) ?? name) : name
+}
+
 const episodeMarker =
   /(?:^|\s)(?:s(\d{1,2})\s*e|e(?:p(?:isode)?)?\s*|[-–—]\s*|(?:special|sp|ova|oad)\s*)(\d{1,4})(?:v\d+)?(?=$|[\s\[\]()+&~–—-]|e\d)/gi
 const seasonsPack = /\bs\d+\s*[-+~–—&]\s*s\d+/i
@@ -71,7 +86,9 @@ export function parseIdentity(title: string, query = false) {
   const seasons = seasonsPack.test(raw)
   const conflicting =
     !!seasonNo &&
-    [...raw.matchAll(/\b(?:season\s*|s)(\d{1,2})(?=e\d|\b)/gi)].some((match) => Number(match[1]) !== Number(seasonNo))
+    [...raw.matchAll(/\b(?:(?:season\s*|s)(\d{1,2})(?=e\d|\b)|(\d{1,2})(?:st|nd|rd|th)\s+season\b)/gi)].some(
+      (match) => Number(match[1] ?? match[2]) !== Number(seasonNo)
+    )
   const range =
     first && /^\s*[-–—~+&]\s*(?:s\d+)?(?:ep?)?\d+(?!\d|[pi]\b)/i.test(raw.slice(first.index! + first[0].length))
   const pack = seasons || !!range || packMarker.test(raw) || markers.length > 1 || (!!season && !first && !query)
@@ -84,7 +101,7 @@ export function parseIdentity(title: string, query = false) {
   )
   let name = raw
     .slice(0, start)
-    .replace(/\s*[[(].*$/, '')
+    .replace(/\s*(?:\[|\((?!(?:19|20)\d{2}\))).*$/, '')
     .replace(tech, '')
     .replace(/\s*[-–—]+\s*$/, '')
     .trim()
@@ -157,6 +174,7 @@ export function queryTarget(query: string, s?: SeriesSummary): Target {
 
 export function identify(title: string, target: Target): IdentityMatch {
   const item = parseIdentity(title)
+  const key = titleKey(item.name)
   const names = target.aliases.map((alias) => {
     const season = alias.match(seasonMarker)
     return {
@@ -164,11 +182,16 @@ export function identify(title: string, target: Target): IdentityMatch {
       season: season ? Number(season[1] ?? season[2]) : undefined,
     }
   })
-  const hit = names.find((n) => n.key && n.key === titleKey(item.name))
+  const hit = names.find((n) => n.key && n.key === key)
   const season = target.season ?? hit?.season
   const unclear = (reason: string): IdentityMatch => ({ kind: 'ambiguous', reason })
   const wrong = (reason: string): IdentityMatch => ({ kind: 'wrong', reason })
-  if (!hit) {
+  const base = !target.movie && !item.special && titleWithoutYear(target.name)
+  if (base && key && titleKey(base) === key) {
+    // Even an exact season alias cannot verify an episode's placement.
+    if (!target.season || (!hit && target.season === 1) || target.multiple)
+      return unclear('Season placement unverified')
+  } else if (!hit) {
     if (!item.name || !target.name || (!item.number && !item.pack)) return unclear('Check the title and episode number')
     return wrong('Different title or unlisted alias')
   }

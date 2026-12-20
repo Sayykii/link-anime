@@ -19,7 +19,7 @@ import { useApi } from '@/composables/useApi'
 import { useReleaseSearch, type SearchProps } from '@/composables/useReleaseSearch'
 import { basename } from '@/lib/release'
 import { episodeDiscovery, listingUrl, type Candidate } from '@/lib/discovery'
-import { queueLimit, rangeChoices, type EpisodeSlot } from '@/lib/season'
+import { padded, queueLimit, rangeChoices, type EpisodeSlot } from '@/lib/season'
 import { formatSize } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -45,7 +45,10 @@ const {
   chooseSeries,
   source,
   searched,
+  retryTerm,
+  seasonTerms,
   loading,
+  submitting,
   checking,
   error,
   notices,
@@ -215,11 +218,27 @@ const columns = computed(() => {
 })
 const shortcuts = computed(() => {
   const t = context.value?.target
-  if (!t || !title.value || !locked.value) return []
-  const terms = [title.value.name]
-  if (t.number && t.seasonal && t.number !== t.seasonal) terms.unshift(t.name + ' ' + String(t.number).padStart(2, '0'))
+  const season = seasonTerms.value
+  if (!t || !title.value || (!locked.value && !season)) return []
+  const terms = [...(season?.alternatives ?? []), title.value.name]
+  if (season?.primary) terms.unshift(season.primary)
+  if (t.number && t.seasonal && t.number !== t.seasonal)
+    terms.unshift((season?.base ?? t.name) + ' ' + padded(t.number))
   if (props.entry?.query || props.initialQuery) terms.push(props.entry?.query || props.initialQuery!)
-  return [...new Set(terms)].filter((q) => q !== searched.value)
+  return [...new Set(terms)].filter((q) => q !== searched.value && !(retryTerm.value && q === t.name))
+})
+function shortcutLabel(term: string) {
+  const base = seasonTerms.value?.base
+  if (!base) return term
+  if (term === title.value?.name) return 'Shoko title'
+  if (term === base) return 'Title only'
+  return term.startsWith(base + ' ') ? term.slice(base.length + 1) : term
+}
+const manualSeason = ref<number>()
+const manualTerm = computed(() => {
+  const n = manualSeason.value
+  if (seasonTerms.value && n && Number.isInteger(n) && n > 0 && n < 100)
+    return seasonTerms.value.base + ' S' + padded(n)
 })
 watch([selected, sent], async () => {
   await nextTick()
@@ -243,7 +262,7 @@ function run(term?: string) {
   reviewing.value = undefined
   setMode('browse')
   sent.value = addError.value = ''
-  search()
+  search(term ? 'literal' : 'search')
 }
 function back() {
   sent.value = addError.value = ''
@@ -312,7 +331,7 @@ async function download() {
       <form class="flex min-w-0 items-center gap-2" @submit.prevent="run()">
         <Input v-model="query" aria-label="Nyaa search query" placeholder="Anime title or episode" class="min-w-0 flex-1" />
         <Button type="button" variant="outline" size="icon" aria-label="Search filters" :aria-expanded="filtersOpen" :class="(source || category !== 'all' || within) && 'border-primary text-primary'" @click="filtersOpen = !filtersOpen"><SlidersHorizontal /></Button>
-        <Button type="submit" aria-label="Search Nyaa" :disabled="loading || !query.trim()"><Loader2 v-if="loading" class="animate-spin" /><Search v-else /><span class="hidden sm:inline">Search</span></Button>
+        <Button type="submit" aria-label="Search Nyaa" :disabled="submitting || !query.trim()"><Loader2 v-if="submitting" class="animate-spin" /><Search v-else /><span class="hidden sm:inline">Search</span></Button>
       </form>
       <div v-if="filtersOpen" class="grid min-w-0 grid-cols-1 items-end gap-2 rounded-lg bg-muted/50 p-2 text-xs sm:grid-cols-3">
         <label class="grid gap-1">Nyaa filter
@@ -348,15 +367,21 @@ async function download() {
           <p class="text-xs leading-5 text-muted-foreground">
             <RouterLink class="font-medium text-primary hover:underline" :to="{path:'/quality',query:{series:title.id}}">{{ entry || custom ? 'Quality preferences' : 'Global preferences' }}</RouterLink> · {{ profileText }}
           </p>
-          <div v-if="shortcuts.length" class="flex flex-wrap items-center gap-x-3">
+          <p v-if="retryTerm && results.length" role="status" class="text-xs leading-5 text-muted-foreground">Also searched “{{ retryTerm }}”.</p>
+          <div v-if="!seasonTerms && shortcuts.length" class="flex flex-wrap items-center gap-x-3">
             <button v-for="q in shortcuts" :key="q" type="button" class="min-h-8 max-w-full text-left text-xs text-primary hover:underline" @click="run(q)">Search “{{ q }}”</button>
           </div>
         </div>
         <Button v-if="locked && !entry" size="icon-sm" variant="ghost" aria-label="Clear selected series and episode" :disabled="checking" @click="seriesId ? emit('clear') : chooseSeries()"><X /></Button>
       </div>
       <p v-else-if="context" class="text-xs text-muted-foreground wrap-anywhere">Global preferences · {{ profileText }}<span v-if="!entry && !checking && !choices.length && !notices.length"> · No Shoko match. Check your library before adding.</span></p>
+      <div v-if="seasonTerms && shortcuts.length && !checking && mode === 'browse'" role="group" aria-label="Alternative searches" class="flex flex-wrap items-center gap-1.5 text-xs">
+        <span class="text-muted-foreground">Try</span>
+        <button v-for="q in shortcuts" :key="q" type="button" :aria-label="'Search “' + q + '”'" :title="q"
+          class="min-h-9 max-w-full rounded-md border bg-background px-2 text-left font-medium text-primary wrap-anywhere hover:bg-muted" @click="run(q)">{{ shortcutLabel(q) }}</button>
+      </div>
       <p v-if="loading || checking" role="status" class="flex items-center gap-2 py-2 text-muted-foreground">
-        <Loader2 class="size-4 animate-spin" /> {{ loading ? 'Searching Nyaa…' : 'Checking your library and release guides…' }}
+        <Loader2 class="size-4 shrink-0 animate-spin" /> <span class="wrap-anywhere">{{ loading ? (retryTerm ? 'Trying “' + retryTerm + '”…' : 'Searching Nyaa…') : 'Checking your library and release guides…' }}</span>
       </p>
       <p v-if="notices.length" role="status" class="text-xs text-amber-800 dark:text-amber-300">{{ notices.join(' ') }} Check for duplicates manually.</p>
       <div v-if="canPlan && searched && !checking" class="flex flex-wrap gap-2">
@@ -379,8 +404,8 @@ async function download() {
         <p v-if="rangeMessage" role="status" class="text-xs font-medium text-primary">{{ rangeMessage }}</p>
       </div>
       <GuidePanel v-if="guides || guideError" :guides="guides" :error="guideError" :busy="checking || guideBusy" :show-name="title?.name"
-        @refresh="loadGuides(true)" @group="g => run('[' + g + '] ' + title?.name)" />
-      <p v-if="error" role="alert" class="wrap-anywhere text-destructive">{{ error }}</p>
+        @refresh="loadGuides(true)" @group="g => run('[' + g + '] ' + (seasonTerms?.broad ?? title?.name))" />
+      <p v-if="error" role="alert" class="wrap-anywhere text-destructive"><template v-if="retryTerm">Couldn’t search for “{{ retryTerm }}”. </template>{{ error }}</p>
       <template v-if="mode !== 'season' || !canPlan || checking">
         <template v-if="rows.length">
           <div class="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
@@ -427,7 +452,16 @@ async function download() {
           <button v-if="!shown.length" class="min-h-9 text-primary hover:underline" @click="category='all'; within = ''">No matches. Clear filters</button>
           <Button v-if="shown.length > limit" size="sm" variant="outline" @click="limit += 20">More results ({{ limit }}/{{ shown.length }})</Button>
         </template>
-        <p v-else-if="searched && !checking" class="py-4 text-muted-foreground">No results for “{{ searched }}”. Try another title or remove the episode number.</p>
+        <div v-else-if="searched && !checking" class="space-y-2 py-4 text-muted-foreground wrap-anywhere">
+          <p>No results for <template v-if="retryTerm">“{{ title?.name }}” or </template>“{{ searched }}”. {{ seasonTerms ? 'Try another search above.' : 'Try another title or remove the episode number.' }}</p>
+          <form v-if="seasonTerms && !seasonTerms.season && !entry && !episodeId" class="flex flex-wrap items-center gap-2 text-xs" @submit.prevent="manualTerm && run(manualTerm)">
+            <p class="basis-full">Shoko didn’t confirm a single season. Choose one to search without the year.</p>
+            <label class="inline-flex items-center gap-2 text-foreground">Season
+              <input v-model.number="manualSeason" type="number" min="1" max="99" inputmode="numeric" required class="filter-select w-16 text-base" />
+            </label>
+            <Button type="submit" variant="outline" class="text-foreground" :disabled="!manualTerm">Search season</Button>
+          </form>
+        </div>
         <p v-else-if="!loading && !error && !checking" class="py-3 text-muted-foreground">Search for a series or add an episode number, like S02E03. You can compare releases before downloading.</p>
         <SelectionBar v-if="mode === 'multi'" :choices="selection" :missing="picks.size-selection.length" @remove="remove" @clear="clearSelection" @sent="setMode('browse')" />
       </template>

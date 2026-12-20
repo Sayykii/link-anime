@@ -116,3 +116,41 @@ test('credits, previews and conflicting seasons do not appear as regular episode
     expect(indexTransfers([{ name, hash: 'd' } as TorrentStatus])('Little Bay', 15, undefined, p), name).toBeUndefined()
   }
 })
+
+test('a year in the Shoko name can stand in for a verified later season only within that series', () => {
+  const third = { ...show, name: 'Oshi no Ko (2026)', title: undefined, aliases: [] }
+  const ref = { number: 1, type: 'Episode', placements: [{ ...p, SeasonNumber: 3, EpisodeNumber: 1 }] }
+  const episode = seriesTarget(third, ref)
+  expect(episode.name).toBe(third.name)
+  for (const suffix of ['S03E01', 'S3 - 01', '3rd Season - 01', 'Season 3 - 01', '(2026) S03E01']) {
+    expect(identify('[Wave] Oshi no Ko ' + suffix + ' [1080p]', episode).kind, suffix).toBe('match')
+  }
+  for (const suffix of ['S02E01', 'S03E02', '(2023) S03E01', '2nd Season S03E01', 'S03E01-12', '- 01', '- 25']) {
+    expect(identify('Oshi no Ko ' + suffix, episode).kind, suffix).not.toBe('match')
+  }
+  expect(identify('Oshi no Ko - 25', seriesTarget(third, { ...ref, number: 25 })).kind).toBe('match')
+  expect(identify('Oshi no Ko S03E01', seriesTarget(third, { number: 1 })).kind).toBe('ambiguous')
+  expect(
+    identify('Oshi no Ko S03E01', seriesTarget(third, { ...ref, placements: [...ref.placements, p] })).kind
+  ).not.toBe('match')
+  expect(
+    identify(
+      'Oshi no Ko S01E01',
+      seriesTarget(third, { ...ref, placements: [{ ...ref.placements[0]!, SeasonNumber: 1 }] })
+    ).kind
+  ).not.toBe('match')
+  expect(identify('Oshi no Ko', seriesTarget({ ...third, type: 'Movie' })).kind).not.toBe('match')
+  const original = { ...third, id: 1, name: 'Oshi no Ko' }
+  expect(matchingSeries('Oshi no Ko', [original, third])).toEqual([original])
+  expect(matchingSeries('Oshi no Ko (2026) S03E01', [original, third])).toEqual([third])
+})
+
+test('a year-specific library entry sees only transfers from its own season', () => {
+  const active = { name: '[Wave] Little Bay S02E03 [1080p]', hash: 'a' } as TorrentStatus
+  const find = indexTransfers([active])
+  expect(find('Little Bay (2026)', 3, undefined, p)).toBe(active)
+  expect(find('Little Bay (2026)', 3, undefined, { ...p, SeasonNumber: 3 })).toBeUndefined()
+  expect(find('Little Bay (2026)', 3)).toBeUndefined()
+  const otherYear = { ...active, name: 'Little Bay (2024) S02E03' }
+  expect(indexTransfers([otherYear])('Little Bay (2026)', 3, undefined, p)).toBeUndefined()
+})

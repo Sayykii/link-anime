@@ -1,5 +1,6 @@
 import type { QualityProfile, SeriesSummary, ShokoReview } from './types'
 import { placement, seasonCode } from './episodes'
+import { episodeSearchTitle } from './identity'
 import { fileRelease, language, type Property, type Release } from './release'
 
 export const defaultProfile: QualityProfile = {
@@ -84,7 +85,7 @@ export function releaseQuery(name: string, ref: Match, movie: boolean) {
     return { label, query: name + ' ' + label }
   }
   const code = pos ? seasonCode(pos) : String(ref.number).padStart(2, '0')
-  return { label: pos ? code : 'E' + code, query: name + ' ' + code }
+  return { label: pos ? code : 'E' + code, query: episodeSearchTitle(name, pos?.SeasonNumber) + ' ' + code }
 }
 
 function rank(a: Version, b: Version) {

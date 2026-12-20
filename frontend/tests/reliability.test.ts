@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
+import { createSSRApp, effectScope } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { useReleaseSearch } from '../src/composables/useReleaseSearch'
 import { duration, elapsed, feedLabel, orderedTasks, percent, type Task } from '../src/lib/system'
 import { ApiError, read, request, resetReads } from '../src/lib/transport'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
@@ -15,6 +18,87 @@ afterEach(() => {
 function useFetch(handler: (path: string, init?: RequestInit) => Promise<Response>) {
   globalThis.fetch = handler as typeof fetch
 }
+
+test('a year-labeled Shoko search retries only an empty title, keeps the filter and ignores a late season response', async () => {
+  const pinia = createPinia()
+  const name = 'Rain (2026)'
+  const queries: string[] = []
+  const calls: string[] = []
+  const release = { title: '[Team] Rain S03E01 [1080p]', magnet: 'https://nyaa.si/download/123.torrent', seeders: 4 }
+  const episode = {
+    IDs: { ID: 77, ParentSeries: 7 }, Size: 0, AniDB: { Type: 'Episode', EpisodeNumber: 1, AirDate: '2002-12-01' },
+    TMDB: { Episodes: [{ ShowID: 2, SeasonNumber: 3, EpisodeNumber: 1 }] },
+  }
+  let exact = false
+  const started = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  let pause = false
+  useFetch(async path => {
+    const url = new URL(path, 'http://local.invalid')
+    calls.push(url.pathname)
+    switch (url.pathname) {
+      case '/api/shoko/series/7/episodes': return Response.json([episode])
+      case '/api/discovery/inbox': return Response.json({ pending: [] })
+      case '/api/library/quality/profiles':
+      case '/api/discovery/transfers':
+      case '/api/discovery/guides': return Response.json({})
+      case '/api/downloads': return Response.json([])
+      case '/api/nyaa/search': {
+        const q = url.searchParams.get('q')
+        queries.push(q + '/' + url.searchParams.get('filter'))
+        if (q === 'Rain S03' && pause) {
+          started.resolve()
+          await resume.promise
+        }
+        return Response.json(q === 'Rain S03' || (exact && q === name) ? [release] : [])
+      }
+      default: return Response.json({ error: 'Unexpected request' }, { status: 400 })
+    }
+  })
+  const scope = effectScope()
+  let view!: ReturnType<typeof useReleaseSearch>
+  const app = createSSRApp({
+    setup() {
+      const series = { name, id: 7, total: 1, local: 0, missing: 1, watched: 0 }
+      view = scope.run(() => useReleaseSearch({ seriesId: 7, series }))!
+      return () => null
+    },
+  })
+  try {
+    await renderToString(app.use(pinia))
+    view.source.value = 'trusted'
+    view.query.value = name
+    await view.search()
+    expect(queries).toEqual(['Rain (2026)/trusted', 'Rain S03/trusted'])
+    expect(view.searched.value).toBe('Rain S03')
+    expect(view.series.value?.name).toBe(name)
+    expect(view.rows.value[0]?.slot?.episode).toBe(77)
+    expect(calls.filter(p => p === '/api/shoko/series/7/episodes')).toHaveLength(1)
+    exact = true
+    view.query.value = name
+    await view.search()
+    expect(view.searched.value).toBe(name)
+    expect(queries).toHaveLength(3)
+
+    exact = false
+    pause = true
+    const previous = view.search()
+    await Promise.race([started.promise, previous])
+    expect(view.retryTerm.value).toBe('Rain S03')
+    view.query.value = 'Rain custom'
+    expect(view.submitting.value).toBe(false)
+    await view.search()
+    resume.resolve()
+    await previous
+    expect(queries.slice(3)).toEqual(['Rain (2026)/trusted', 'Rain S03/trusted', 'Rain custom/trusted'])
+    expect(view.searched.value).toBe('Rain custom')
+    expect(view.results.value).toEqual([])
+  } finally {
+    resume.resolve()
+    scope.stop()
+    disposePinia(pinia)
+  }
+})
 
 test('simultaneous reads share only the current request, including an explicit refresh', async () => {
   let calls = 0

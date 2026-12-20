@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test'
-import { fillGaps, mergeResults } from '../src/lib/episodeSearch'
+import { fillGaps, mergeResults, seasonSearch } from '../src/lib/episodeSearch'
+import { batchRequest } from '../src/lib/downloadQueue'
+import { episodeSearch } from '../src/lib/episodes'
 import { discover, type SearchContext } from '../src/lib/discovery'
 import { queryTarget, seriesTarget } from '../src/lib/identity'
-import { defaultProfile } from '../src/lib/quality'
+import { defaultProfile, releaseQuery } from '../src/lib/quality'
 import {
   episodeRange,
   episodeSlots,
@@ -265,6 +267,78 @@ test('a later season can use a verified absolute fallback without putting two se
   const sequel = { ...show, name: 'Rain Season 2' }
   const missing = planEpisodes(episodeSlots(sequel, [ep(3), ep(4, 2, 4)]), [], { ...ctx, target: seriesTarget(sequel) })
   expect(gapQueries(missing)).toEqual(['Rain S02E03', 'Rain S02E04', 'Rain 15'])
+})
+test('only a verified later season can replace a year in a default series search', () => {
+  const sequel = { ...show, name: 'Rain (2026)' }
+  const target = seriesTarget(sequel)
+  const slots = episodeSlots(sequel, [ep(1, 3), ep(2, 3)])
+  const search = seasonSearch(target, slots)
+  expect(search?.primary).toBe('Rain S03')
+  expect(search?.alternatives).toEqual(['Rain 3rd Season', 'Rain Season 3', 'Rain'])
+  expect(seasonSearch(slots[0]!.target)?.primary).toBe('Rain S03E01')
+  expect(seasonSearch(slots[0]!.target)?.alternatives).toContain('Rain 3rd Season 01')
+  expect(seasonSearch(target, [...slots, ...episodeSlots(sequel, [ep(3, 2)])])?.primary).toBeUndefined()
+  expect(seasonSearch(target, [...slots, ...episodeSlots(sequel, [ep(3, 2)])], 2)?.primary).toBe('Rain S02')
+  expect(seasonSearch(target, slots, 4)?.primary).toBeUndefined()
+  expect(seasonSearch(target, episodeSlots(sequel, [ep(1, 3), ep(2, 0)]))?.primary).toBeUndefined()
+  expect(seasonSearch(target, episodeSlots(sequel, [ep(1, 1)]))?.primary).toBeUndefined()
+  expect(seasonSearch(target, [])?.alternatives).toEqual(['Rain'])
+  expect(seasonSearch(seriesTarget({ ...sequel, aliases: ['Rain 3rd Season'] }), [])?.alternatives).toContain(
+    'Rain 3rd Season'
+  )
+  expect(seasonSearch(seriesTarget({ ...sequel, type: 'Movie' }), slots)).toBeUndefined()
+  expect(seasonSearch(seriesTarget(sequel, { type: 'Special', number: 1 }), slots)).toBeUndefined()
+  for (const name of ['Rain', 'Rain 2026', 'Rain (Part 2)', 'Rain (2026) Final', 'Rain Season 2 (2026)']) {
+    expect(seasonSearch(seriesTarget({ name }), slots), name).toBeUndefined()
+  }
+})
+test('year-labeled seasons search by placement across Library, upgrade and Smart season without changing queue IDs', () => {
+  const sequel = { ...show, name: 'Rain (2026)', aliases: [] }
+  const episodes = [ep(1, 3, 1, 1), ep(2, 3, 2), ep(3, 3, 3), ep(4, 3, 28)]
+  const slots = episodeSlots(sequel, episodes)
+  const position = episodes[2]!.TMDB!.Episodes![0]!
+  const ref = { series: sequel.id, episode: 103, number: 3, type: 'Episode', placements: [position] }
+  expect(episodeSearch(sequel.name, 3, position).query.q).toBe('Rain S03E03')
+  expect(releaseQuery(sequel.name, ref, false)).toEqual({ label: 'S03E03', query: 'Rain S03E03' })
+  expect(releaseQuery(sequel.name, ref, true).query).toBe(sequel.name)
+  expect(episodeSearch(sequel.name, 3).query.q).toBe('Rain (2026) 03')
+  expect(episodeSearch(sequel.name, 3, { ...position, SeasonNumber: 1 }).query.q).toBe('Rain (2026) S01E03')
+  const data = {
+    ...ctx,
+    target: queryTarget('Rain S03', sequel),
+    slots,
+    transfers: [
+      { name: 'Rain 3rd Season - 02', hash: 'b'.repeat(40), state: 'downloading', progress: 0.1 } as TorrentStatus,
+    ],
+  }
+  const results = [hit('S03E01'), hit('S03E02'), hit('S02E03'), hit('S03E03'), hit('- 04')]
+  const plan = planEpisodes(slots, results, data)
+  expect(plan.map((item) => item.status)).toEqual(['owned', 'transfer', 'ready', 'review'])
+  expect(gapQueries(planEpisodes(slots, [], data))).toEqual(['Rain S03E03', 'Rain S03E04', 'Rain 28'])
+  const quick = quickChoices(discover(results, data), data)
+  expect(quick.map((c) => c.slot.episode)).toEqual([103])
+  const batch = batchRequest(quick)
+  expect([batch.name, batch.series, batch.items[0]?.season, batch.items[0]?.episode]).toEqual([
+    'Rain (2026)',
+    2,
+    3,
+    103,
+  ])
+})
+test('a manually entered season or alias can guide searches but cannot supply a missing Shoko placement', () => {
+  const result = hit('S03E01')
+  for (const aliases of [[], ['Rain'], ['Rain 3rd Season']]) {
+    const sequel = { ...show, name: 'Rain (2026)', aliases }
+    const slots = episodeSlots(sequel, [ep(1, 0, 1), ep(2, 0, 2)])
+    const data = { ...ctx, target: queryTarget('Rain S03', sequel), slots }
+    const plan = planEpisodes(slots, [result], data)
+    expect(quickChoices(discover([result], data), data)).toHaveLength(0)
+    expect(plan.map((item) => item.status)).toEqual(['review', 'missing'])
+    expect(chooseEpisodes(plan, '', new Map())).toHaveLength(0)
+    expect(gapQueries(plan, '', 'Rain S03')).toEqual(['Rain S03E01', 'Rain S03E02'])
+    expect(gapQueries(plan, '', 'Rain 3rd Season')).toEqual(['Rain S03E01', 'Rain S03E02'])
+    expect(gapQueries(plan, '', 'Different show S03')).toEqual(['Rain (2026) 01', 'Rain (2026) 02'])
+  }
 })
 test('a first-season result respects a bare episode already in transfers without a catalog match', () => {
   const first = hit('S01E01')

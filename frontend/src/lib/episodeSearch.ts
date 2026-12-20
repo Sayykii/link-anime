@@ -1,7 +1,48 @@
 import { releaseHash } from './discovery'
-import { identify, parseIdentity } from './identity'
-import type { EpisodeSlot } from './season'
+import { identify, parseIdentity, titleKey, titleWithoutYear, type Target } from './identity'
+import { padded, type EpisodeSlot } from './season'
 import type { NyaaResult } from './types'
+
+function ordinal(n: number) {
+  const suffix = n >= 11 && n <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')
+  return n + suffix
+}
+
+// Keep the catalog title and IDs intact. An explicit episode, the season
+// selected in Missing, or a single season across the whole series can
+// justify a retry. An alias alone is only a suggestion.
+export function seasonSearch(target: Target, slots?: EpisodeSlot[], requested?: number) {
+  const base = titleWithoutYear(target.name)
+  if (!base || target.movie || (target.type && target.type !== 'Episode')) return
+  let season: number | undefined
+  if (target.seasonal) season = target.season
+  else if (!target.number && !target.multiple && !target.unknownEpisode && slots?.length) {
+    if (requested) season = slots.find((s) => s.season === requested)?.season
+    else if (slots.every((s) => s.season === slots[0]!.season)) season = slots[0]!.season
+  }
+  if (season != null && (season < 2 || season > 99)) return
+  if (!season) {
+    const aliases = target.aliases.filter((alias) => {
+      const parsed = parseIdentity(alias, true)
+      return parsed.season && !parsed.number && !parsed.pack && titleKey(parsed.name) === titleKey(base)
+    })
+    return { base, alternatives: [...aliases, base] }
+  }
+  const broad = base + ' S' + padded(season)
+  const episode = target.seasonal ? padded(target.seasonal) : ''
+  const suffix = episode ? ' ' + episode : ''
+  return {
+    base,
+    season,
+    broad,
+    primary: broad + (episode ? 'E' + episode : ''),
+    alternatives: [
+      base + ' ' + ordinal(season) + ' Season' + suffix,
+      base + ' Season ' + season + suffix,
+      episode ? broad : base,
+    ],
+  }
+}
 
 // Keep the original Nyaa ordering and the exact candidates already checked.
 // Only append relevant singles. Lookups must fit the server's guide limit.

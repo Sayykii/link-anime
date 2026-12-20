@@ -1,4 +1,4 @@
-import { placement, parseIdentity, titleKey } from './identity'
+import { episodeSearchTitle, placement, parseIdentity, titleKey, titleWithoutYear } from './identity'
 export { placement } from './identity'
 import type { TorrentStatus, SeasonEpisode, ShokoEpisode } from './types'
 
@@ -28,7 +28,9 @@ export function indexTransfers(torrents: TorrentStatus[]) {
     } else index.set(key(base, n), t)
   }
   return (name: string, n: number, alias?: string, position?: SeasonEpisode) => {
-    for (const title of [name, alias]) {
+    const titles = [name, alias]
+    if (position && position.SeasonNumber > 1) titles.push(titleWithoutYear(name), alias && titleWithoutYear(alias))
+    for (const title of titles) {
       if (!title) continue
       if (position) {
         const seasonal = seasons.get(key(title, position.EpisodeNumber) + '/' + position.SeasonNumber)
@@ -51,7 +53,8 @@ export function transferLabel(t: Pick<TorrentStatus,'state'|'progress'>) {
 }
 
 export function episodeSearch(title: string, number: number, position?: SeasonEpisode) {
-  return { path: '/downloads', query: { tab: 'nyaa', q: title + ' ' + (position ? seasonCode(position) : String(number).padStart(2, '0')) } }
+  const name = episodeSearchTitle(title, position?.SeasonNumber)
+  return { path: '/downloads', query: { tab: 'nyaa', q: name + ' ' + (position ? seasonCode(position) : String(number).padStart(2, '0')) } }
 }
 
 export function seasonCode(p: SeasonEpisode) {
