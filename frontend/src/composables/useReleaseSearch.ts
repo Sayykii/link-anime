@@ -1,8 +1,11 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { useApi } from './useApi'
+import { ApiError, useApi } from './useApi'
 import { useGuides } from './useGuides'
 import { useWebSocket } from './useWebSocket'
 import { useTransfers } from '@/stores/transfers'
+import { useDownloadQueue } from '@/stores/downloadQueue'
+import { episodeSlots, quickChoices, type EpisodeSlot } from '@/lib/season'
+import { mergeResults } from '@/lib/episodeSearch'
 import { discover, releaseHash, type SearchContext } from '@/lib/discovery'
 import { matchingSeries, queryTarget, seriesTarget } from '@/lib/identity'
 import { episodeCode } from '@/lib/episodes'
@@ -14,6 +17,7 @@ export interface SearchProps {
   initialQuery?: string
   seriesId?: number
   episodeId?: number
+  planSeason?: number
   entry?: QualityEpisode
   series?: SeriesSummary
 }
@@ -21,11 +25,14 @@ export interface SearchProps {
 export function useReleaseSearch(props: SearchProps) {
   const api = useApi()
   const transfers = useTransfers()
+  const queue = useDownloadQueue()
+  const slots = shallowRef<EpisodeSlot[]>()
   const query = ref(props.entry?.query ?? props.initialQuery ?? '')
   const manual = ref<number>()
   const locked = computed(() => !!(props.entry || props.seriesId || manual.value))
   const choices = shallowRef<SeriesSummary[]>([])
   const source = ref('')
+  let appliedSource = ''
   const searched = ref('')
   const loading = ref(false)
   const checking = ref(false)
@@ -84,19 +91,27 @@ export function useReleaseSearch(props: SearchProps) {
     if (searched.value && !checking.value) refreshPending(revision)
   })
 
-  const rows = computed(() => {
+  const evidence = computed<SearchContext | undefined>(() => {
     const target = context.value
-    if (!target) return []
-    return discover(results.value, {
+    if (!target) return
+    return {
       ...target,
       guides: guides.value,
       pending: pending.value,
       submitted: submitted.value,
+      reservations: queue.held,
+      slots: slots.value,
       otherCategories: otherCategories.value,
       transfers: transfers.status === 'ready' ? transfers.torrents : [],
       unchecked: checking.value || notices.value.length > 0 || transfers.status !== 'ready',
-    })
+    }
   })
+  const rows = computed(() => (evidence.value ? discover(results.value, evidence.value) : []))
+  const quick = computed(() =>
+    !props.entry && evidence.value && !evidence.value.unchecked
+      ? quickChoices(rows.value, evidence.value)
+      : []
+  )
 
   // A scoped library lookup should never replace the user's full inspection
   // in the Library store. Search can continue with partial evidence offline.
@@ -107,8 +122,8 @@ export function useReleaseSearch(props: SearchProps) {
     const [catalog, profiles, local] = await Promise.all([
       props.series
         ? [props.series]
-        : api.catalog().catch(() => {
-            warn('Shoko catalog unavailable.')
+        : api.catalog().catch((e) => {
+            if (!(e instanceof ApiError && e.status === 400)) warn('Shoko catalog unavailable.')
             return []
           }),
       props.entry
@@ -150,21 +165,25 @@ export function useReleaseSearch(props: SearchProps) {
     if (!show) return
     let inspect = show.local > 0
     const episodeId = locked.value ? props.episodeId : undefined
-    if (episodeId) {
+    slots.value = []
+    if (episodeId || !data.target.movie) {
       try {
         const episodes = await api.shokoSeriesEpisodes(show.id)
         if (key !== revision) return
-        const selected = episodes.find((e) => e.IDs.ID === episodeId && e.IDs.ParentSeries === show.id && !e.IsHidden)
-        if (!selected?.AniDB) throw new Error()
-        data.target = seriesTarget(show, {
-          number: selected.AniDB.EpisodeNumber,
-          type: selected.AniDB.Type,
-          placements: selected.TMDB?.Episodes,
-        })
-        episode.value = data.target.movie ? 'Film' : episodeCode(selected)
-        inspect = selected.Size > 0
+        slots.value = episodeSlots(show, episodes)
+        if (episodeId) {
+          const selected = episodes.find((e) => e.IDs.ID === episodeId && e.IDs.ParentSeries === show.id && !e.IsHidden)
+          if (!selected?.AniDB) throw new Error()
+          data.target = seriesTarget(show, {
+            number: selected.AniDB.EpisodeNumber,
+            type: selected.AniDB.Type,
+            placements: selected.TMDB?.Episodes,
+          })
+          episode.value = data.target.movie ? 'Film' : episodeCode(selected)
+          inspect = selected.Size > 0
+        }
       } catch {
-        warn('Selected episode could not be verified.')
+        warn(episodeId ? 'Selected episode could not be verified.' : 'Shoko episodes unavailable.')
       }
     }
     if (inspect) {
@@ -183,14 +202,37 @@ export function useReleaseSearch(props: SearchProps) {
     if (key === revision) context.value = { ...data }
   }
 
+  async function otherTransfers(ids: string[]) {
+    const matches: TransferMatches = {}
+    if (transfers.status !== 'unconfigured') {
+      for (let i = 0; i < ids.length; i += 100)
+        Object.assign(matches, await api.discoveryTransfers(ids.slice(i, i + 100)))
+    }
+    return matches
+  }
+
   async function checkOtherCategories(key: number) {
-    if (!hashes.value.length || transfers.status === 'unconfigured') return
     try {
-      const matches = await api.discoveryTransfers(hashes.value)
+      const matches = await otherTransfers(hashes.value)
       if (key === revision) otherCategories.value = matches
     } catch {
       if (key === revision) notices.value.push('Other qBittorrent categories unavailable.')
     }
+  }
+
+  async function searchMore(term: string, scope: EpisodeSlot[], signal: AbortSignal) {
+    const key = revision
+    const hits = await api.searchNyaa(term, appliedSource || undefined)
+    if (key !== revision || signal.aborted) return
+    const current = results.value
+    const merged = mergeResults(current, hits, scope)
+    if (merged.length === current.length) return
+    const added = merged.slice(current.length).map(releaseHash).filter(Boolean)
+    const other = await otherTransfers(added)
+    if (key !== revision || signal.aborted) return
+    otherCategories.value = { ...otherCategories.value, ...other }
+    results.value = merged
+    await loadGuides()
   }
 
   function chooseSeries(id?: number) {
@@ -205,7 +247,11 @@ export function useReleaseSearch(props: SearchProps) {
     resetGuides()
     checking.value = true
     loading.value = !reuseResults
-    if (!reuseResults) results.value = []
+    if (!reuseResults) {
+      results.value = []
+      appliedSource = source.value
+    }
+    slots.value = undefined
     choices.value = []
     notices.value = []
     pending.value = []
@@ -215,7 +261,7 @@ export function useReleaseSearch(props: SearchProps) {
     custom.value = false
     const evidence = Promise.all([scope(term, key), refreshPending(key)])
     try {
-      const hits = reuseResults ? results.value : await api.searchNyaa(term, source.value || undefined)
+      const hits = reuseResults ? results.value : await api.searchNyaa(term, appliedSource || undefined)
       if (key !== revision) return
       searched.value = term
       results.value = hits
@@ -252,6 +298,11 @@ export function useReleaseSearch(props: SearchProps) {
     guideBusy,
     guides,
     context,
+    evidence,
+    slots,
+    results,
+    quick,
+    searchMore,
     series,
     episode,
     custom,

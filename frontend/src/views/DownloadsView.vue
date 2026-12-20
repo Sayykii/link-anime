@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import ReleaseSearch from '@/components/discovery/ReleaseSearch.vue'
+import DownloadQueue from '@/components/discovery/DownloadQueue.vue'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -222,7 +223,10 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
 <template>
   <div class="space-y-6">
     <div>
-      <h1 class="font-display text-3xl tracking-wider uppercase">Downloads</h1>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h1 class="font-display text-2xl min-[360px]:text-3xl tracking-wider uppercase">Downloads</h1>
+        <DownloadQueue />
+      </div>
       <p v-if="activeTab !== 'nyaa'" class="text-muted-foreground text-sm mt-1">Manage downloads, search Nyaa, and monitor torrents</p>
     </div>
 
@@ -464,6 +468,7 @@ function torrentStateVariant(state: string): 'default' | 'secondary' | 'outline'
           <CardContent class="min-w-0 px-3 sm:px-5">
             <ReleaseSearch :key="route.fullPath" :initial-query="typeof route.query.q === 'string' ? route.query.q : undefined"
               :series-id="Number(route.query.series) || undefined" :episode-id="Number(route.query.episode) || undefined"
+              :plan-season="route.query.plan === 'season' ? Number(route.query.season) || 0 : undefined"
               @clear="router.replace({path:'/downloads', query:{tab:'nyaa'}})" />
           </CardContent>
         </Card>

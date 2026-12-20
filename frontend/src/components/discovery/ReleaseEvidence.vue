@@ -24,7 +24,7 @@ defineProps<{ row: Candidate; detail?: boolean }>()
     <p v-if="row.change?.reasons.length" class="text-muted-foreground">{{ row.change.reasons.join(' · ') }}</p>
     <p v-if="row.fit.reasons.length" class="text-amber-800 dark:text-amber-300">{{ row.fit.reasons.join(' · ') }}</p>
     <p v-if="row.fit.unknown.length" class="text-muted-foreground">Unknown {{ row.fit.unknown.join(', ') }}</p>
-    <p v-else-if="row.recommended" class="text-muted-foreground">{{ row.identity.reason }}. Meets your preferences. {{ row.explanation }}.</p>
+    <p v-else-if="row.recommended" class="text-muted-foreground"><template v-if="detail">{{ row.identity.reason }}. Meets your preferences. </template>{{ row.explanation }}.</p>
     <p v-if="row.warnings.length" class="text-amber-800 dark:text-amber-300">{{ row.warnings.join(' · ') }}</p>
     <p v-if="detail && row.pick" class="text-muted-foreground">Exact SeaDex hash for {{ row.pick.group }}{{ row.pick.dual ? ' · Dual audio' : '' }}. Check the episode coverage separately.</p>
   </div>

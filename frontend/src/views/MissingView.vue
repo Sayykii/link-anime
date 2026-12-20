@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { CalendarClock, CheckCircle, Download, Loader2, RefreshCw, Search, Tv } from 'lucide-vue-next'
+import { CalendarClock, CheckCircle, Download, Layers, Loader2, RefreshCw, Search, Tv } from 'lucide-vue-next'
 import { useApi } from '@/composables/useApi'
 import { episodeState, episodeSearch, indexTransfers, placement, seasonCode, transferLabel } from '@/lib/episodes'
 import { titleMatches, unidentified } from '@/lib/collection'
@@ -108,7 +108,7 @@ on('shoko_verified', resync)
         <p class="mt-1 max-w-2xl text-sm text-muted-foreground">
           <template v-if="filesTab">Files without a verified episode. Check the match in Shoko before downloading another copy.</template>
           <template v-else-if="tab === 'Downloading'">Likely matches by title and episode number. Check transfer progress before searching again.</template>
-          <template v-else>Regular episodes without a local file in Shoko. Search opens Nyaa results for review.</template>
+          <template v-else>Regular episodes without a local file in Shoko. Find one episode or pick a whole season on Nyaa.</template>
         </p>
       </div>
       <Button variant="outline" size="sm" :disabled="busy || loading" @click="refresh"><RefreshCw :class="{ 'animate-spin': busy }" /> Refresh</Button>
@@ -144,11 +144,18 @@ on('shoko_verified', resync)
       </div>
       <template v-else>
         <section v-for="group in groups" :key="group.id" class="rounded-xl border bg-card">
-          <RouterLink :to="'/library/series/' + group.id" class="flex items-center gap-3 border-b p-3 font-semibold hover:text-primary">
-            <img v-if="group.poster" :src="group.poster" alt="" loading="lazy" class="h-14 w-10 rounded object-cover" />
-            <Tv v-else class="size-5 shrink-0 text-muted-foreground" />
-            <span class="wrap-anywhere">{{ group.name }}</span>
-          </RouterLink>
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b p-3">
+            <RouterLink :to="'/library/series/' + group.id" class="flex min-w-0 flex-1 basis-44 items-center gap-3 font-semibold hover:text-primary">
+              <img v-if="group.poster" :src="group.poster" alt="" loading="lazy" class="h-14 w-10 rounded object-cover" />
+              <Tv v-else class="size-5 shrink-0 text-muted-foreground" />
+              <span class="wrap-anywhere">{{ group.name }}</span>
+            </RouterLink>
+            <Button v-if="tab === 'Missing' && !group.movie" variant="outline" as-child>
+              <RouterLink :to="{ path:'/downloads', query:{ tab:'nyaa', q:group.name, series:group.id, plan:'season', season:group.entries[0]?.position?.SeasonNumber ?? 0 } }">
+                <Layers /> Smart season
+              </RouterLink>
+            </Button>
+          </div>
           <div class="divide-y">
             <div v-for="episode in group.entries" :key="episode.id" class="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
               <span class="text-muted-foreground">

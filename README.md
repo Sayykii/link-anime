@@ -15,6 +15,7 @@ Built with Go + Vue 3, Dockerized, designed for a single-user homelab setup. Int
 - **Library** lets you browse posters or a list, search alternate titles, compare season coverage and inspect the files behind an episode
 - **Release quality** compares alternate versions, saves your preferences and suggests upgrades for manual review
 - **Release discovery** ranks Nyaa results using your preferences, SeaDex picks and TRaSH group tiers, with checks for existing copies
+- **Smart season** finds individual releases for missing episodes, lets you change picks and sends your selection to qBittorrent in one go
 - **Hardlink safety** — warns before removing files that are the last remaining copy (nlink=1)
 - **History** groups links by batch and lets you undo a whole batch or individual files
 - **Repair center** compares local hardlinks and Shoko matches, previews individual repairs and lets you undo local changes
@@ -91,6 +92,24 @@ Start with **Library → Find releases**, **Missing episodes → Find episode**,
 4. **Review** or **Compare** shows measured and estimated details, missing information and any trade-offs. Use **View on Nyaa** to check the file list when available. Confirming a pack submits the entire torrent. Search leaves current files, links, preferred versions and RSS settings in place.
 
 An exact torrent hash already in qBittorrent blocks another submission across categories. A pending RSS match opens its approval dialog. Similar episode names, local downloads awaiting a link and uncertain Shoko copies produce warnings you can review manually. If qBittorrent is offline you can browse and compare while the download button is disabled.
+
+### Downloading individual episodes together
+
+Open **Downloads → Nyaa** and search for the show. For a season without a batch, choose **Smart season**. You can also open it directly from a show in **Missing episodes**.
+
+1. Choose the season. The grid uses Shoko's visible regular episodes and marks owned, active, pending and upcoming episodes separately. With no catalog match, enter a range yourself and check your library first. Season 0 in the range form means absolute numbering.
+2. Let the picker look for gaps or press **Stop** to use the current results. Nyaa receives extra searches for the missing episodes, using the upload filter from the original search. The picker tries verified alternative numbers where available, spaces requests out and pauses after 24 lookups. **Continue search** runs another pass. Changing the search stops the current pass.
+3. **Best per episode** respects your preferences, exact SeaDex picks and TRaSH tiers. Between equivalent releases it favors groups covering more of the season, then compares their seed counts. Choose a group to keep the selection consistent. If that leaves a gap, you can allow a different group just for that episode.
+4. Tap a number to include or exclude it. Tap a warning to check an uncertain match individually. **View or change releases** shows the exact choices. Check the estimated total and press **Queue** once to submit the selected episodes. Long seasons are split into pages of up to 100 episodes.
+
+Two shortcuts work directly in search results.
+
+- **+ Download** sends an eligible single episode immediately and keeps you on the list. Packs, upgrades, unverified numbers, missed preferences and possible duplicates still use **Review** or **Compare**.
+- **Select** lets you tick releases individually. **Select range** replaces the selection with one eligible release per episode from the filtered results. Choosing another version of an episode replaces its previous pick. Sorting and filtering preserve selections. **Download** opens one confirmation with the exact releases and combined size, including picks hidden by filters. Unknown sizes are listed separately.
+
+After the server accepts your selection you can leave the page or lock your phone. The server checks Shoko again for matched series, checks RSS approvals and checks qBittorrent before adding each torrent. Open **Downloads → Queue** for submission results, or **Torrents** for transfer progress. **Retry failed** rechecks only confirmed failures. If qBittorrent lost the connection before confirming an add, check Torrents yourself before trying again.
+
+The queue keeps the last 50 submissions in memory. Restarting link-anime clears the queue and stops any outstanding submissions. It never replays them on startup. Completed decisions remain in Activity. Existing files, links, watch rules and quality preferences stay unchanged.
 
 ### Release guides
 

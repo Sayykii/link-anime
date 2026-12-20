@@ -1,11 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { ArrowLeft, ArrowUpRight, CheckCircle, Download, Loader2, Search, SlidersHorizontal, X } from 'lucide-vue-next'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  CheckCircle,
+  Download,
+  Layers,
+  ListChecks,
+  Loader2,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-vue-next'
 import { useTransfers } from '@/stores/transfers'
+import { useDownloadQueue } from '@/stores/downloadQueue'
 import { useApi } from '@/composables/useApi'
 import { useReleaseSearch, type SearchProps } from '@/composables/useReleaseSearch'
 import { basename } from '@/lib/release'
-import { listingUrl } from '@/lib/discovery'
+import { episodeDiscovery, listingUrl, type Candidate } from '@/lib/discovery'
+import { queueLimit, rangeChoices, type EpisodeSlot } from '@/lib/season'
 import { formatSize } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -14,12 +28,16 @@ import ReleaseTable from '@/components/quality/ReleaseTable.vue'
 import Poster from '@/components/library/Poster.vue'
 import GuidePanel from './GuidePanel.vue'
 import ReleaseEvidence from './ReleaseEvidence.vue'
+import EpisodeRange from './EpisodeRange.vue'
+import SelectionBar from './SelectionBar.vue'
+import SeasonPicker from './SeasonPicker.vue'
 
 const props = defineProps<SearchProps>()
 const emit = defineEmits<{ step: []; back: []; clear: [] }>()
 const busy = defineModel<boolean>('busy', { default: false })
 const api = useApi()
 const transfers = useTransfers()
+const queue = useDownloadQueue()
 const {
   query,
   locked,
@@ -35,6 +53,11 @@ const {
   guideBusy,
   guides,
   context,
+  evidence,
+  quick,
+  slots,
+  results,
+  searchMore,
   series: title,
   episode,
   custom,
@@ -44,6 +67,26 @@ const {
   loadGuides,
 } = useReleaseSearch(props)
 const selected = ref<number>()
+const reviewing = shallowRef<EpisodeSlot>()
+const mode = ref<'browse' | 'multi' | 'season'>(props.planSeason != null ? 'season' : 'browse')
+const picks = ref(new Map<string, string>())
+const rangeMessage = ref('')
+const fixedOrder = shallowRef<Map<number, number>>()
+const quickByOrder = computed(() => new Map(quick.value.map((c) => [c.row.order, c])))
+const canPlan = computed(
+  () =>
+    !props.entry &&
+    !!context.value?.target.name &&
+    !context.value.target.movie &&
+    !choices.value.length &&
+    (!slots.value || slots.value.length > 0)
+)
+const selection = computed(() =>
+  quick.value
+    .filter((c) => picks.value.get(c.slot.key) === c.row.hash)
+    .sort((a, b) => (a.slot.season ?? 0) - (b.slot.season ?? 0) || a.slot.number - b.slot.number)
+)
+const selectedOrders = computed(() => new Set(selection.value.map((c) => c.row.order)))
 const sent = ref('')
 const section = ref<HTMLElement>()
 const addError = ref('')
@@ -77,8 +120,60 @@ const shown = computed(() => {
   })
   if (sort.value === 'seeders') values.sort((a, b) => b.result.seeders - a.result.seeders)
   if (sort.value === 'original') values.sort((a, b) => a.order - b.order)
+  const order = fixedOrder.value
+  if (order && sort.value === 'recommended')
+    values.sort((a, b) => (order.get(a.order) ?? Infinity) - (order.get(b.order) ?? Infinity))
   return values
 })
+const visibleChoices = computed(() => {
+  const visible = new Set(shown.value.map((r) => r.order))
+  return quick.value.filter((c) => visible.has(c.row.order))
+})
+function clearSelection() {
+  picks.value.clear()
+  rangeMessage.value = ''
+}
+function setMode(value: typeof mode.value) {
+  clearSelection()
+  mode.value = value
+}
+function toggle(row: Candidate) {
+  const choice = quickByOrder.value.get(row.order)
+  if (!choice) return
+  const key = choice.slot.key
+  if (picks.value.get(key) === row.hash) picks.value.delete(key)
+  else if (picks.value.has(key) || picks.value.size < queueLimit) picks.value.set(key, row.hash)
+  rangeMessage.value = ''
+}
+function selectRange(season: number | undefined, first: number, last: number) {
+  const choices = rangeChoices(visibleChoices.value, season, first, last)
+  if (choices.length) picks.value = new Map(choices.map((c) => [c.slot.key, c.row.hash]))
+  const gaps = last - first + 1 - choices.length
+  rangeMessage.value = choices.length
+    ? choices.length + ' selected' + (gaps ? ' · ' + gaps + ' without an eligible result. Try Smart season.' : '.')
+    : 'No eligible matches in this range. Your selection is unchanged.'
+}
+function remove(hash: string) {
+  for (const [key, value] of picks.value) if (value === hash) picks.value.delete(key)
+}
+function canSelect(row: Candidate) {
+  const choice = quickByOrder.value.get(row.order)
+  return !!choice && (picks.value.size < queueLimit || picks.value.has(choice.slot.key))
+}
+function addOne(row: Candidate) {
+  const choice = quickByOrder.value.get(row.order)
+  if (!choice || choice.row.hash !== row.hash) return
+  // Keep the list under the user's finger while live transfer evidence
+  // changes the rank of the release they just picked.
+  fixedOrder.value ??= new Map(rows.value.map((r, i) => [r.order, i]))
+  queue.add([choice], false)
+}
+function reviewEpisode(row: Candidate, slot: EpisodeSlot) {
+  const order = results.value.indexOf(row.result)
+  if (order < 0) return
+  reviewing.value = slot
+  selected.value = order
+}
 const profileText = computed(() => {
   const p = context.value?.profile
   return (
@@ -95,7 +190,13 @@ const profileText = computed(() => {
       .join(' · ')
   )
 })
-const candidate = computed(() => rows.value.find((r) => r.order === selected.value))
+const candidate = computed(() => {
+  if (selected.value == null) return
+  const result = results.value[selected.value]
+  if (reviewing.value && evidence.value && result)
+    return episodeDiscovery(results.value, evidence.value).rank([result], reviewing.value.target)[0]
+  return rows.value.find((r) => r.order === selected.value)
+})
 const columns = computed(() => {
   const row = candidate.value
   if (!row) return []
@@ -129,18 +230,25 @@ watch([selected, sent], async () => {
 watch([sort, category, filter], () => {
   limit.value = 20
 })
+watch(searched, () => {
+  fixedOrder.value = undefined
+  clearSelection()
+})
 function run(term?: string) {
   if (term) query.value = term
   limit.value = 20
   category.value = 'all'
   within.value = ''
   selected.value = undefined
+  reviewing.value = undefined
+  setMode('browse')
   sent.value = addError.value = ''
   search()
 }
 function back() {
   sent.value = addError.value = ''
   selected.value = undefined
+  reviewing.value = undefined
 }
 async function download() {
   const row = candidate.value
@@ -163,7 +271,7 @@ async function download() {
 </script>
 
 <template>
-  <section ref="section" tabindex="-1" aria-label="Release discovery" class="min-w-0 scroll-mt-4 space-y-2.5 text-sm outline-none">
+  <section ref="section" tabindex="-1" aria-label="Release discovery" class="min-w-0 scroll-mt-20 space-y-2.5 text-sm outline-none md:scroll-mt-4">
     <button v-if="entry && (!candidate || sent)" :disabled="busy" class="inline-flex min-h-8 items-center gap-1 text-primary hover:underline" @click="emit('back')">
       <ArrowLeft class="size-4" /> Back to releases
     </button>
@@ -177,7 +285,7 @@ async function download() {
       </div>
     </div>
     <template v-else-if="candidate && context">
-      <button class="inline-flex min-h-9 items-center gap-1 font-medium text-primary hover:underline" :disabled="busy" @click="back"><ArrowLeft class="size-4" /> Back to results</button>
+      <button class="inline-flex min-h-9 items-center gap-1 font-medium text-primary hover:underline" :disabled="busy" @click="back"><ArrowLeft class="size-4" /> {{ reviewing ? 'Back to season' : 'Back to results' }}</button>
       <div class="space-y-1.5 wrap-anywhere">
         <p v-if="candidate.current" class="text-xs text-muted-foreground">Current · {{ basename(candidate.current.best.file.path) }}</p>
         <h3 class="font-semibold">{{ candidate.result.title }}</h3>
@@ -200,7 +308,7 @@ async function download() {
         <Loader2 v-if="busy" class="animate-spin" /><Download v-else />{{ candidate.blocked || 'Confirm download' }}
       </Button>
     </template>
-    <template v-else>
+    <div v-show="!sent && !candidate" class="space-y-2.5">
       <form class="flex min-w-0 items-center gap-2" @submit.prevent="run()">
         <Input v-model="query" aria-label="Nyaa search query" placeholder="Anime title or episode" class="min-w-0 flex-1" />
         <Button type="button" variant="outline" size="icon" aria-label="Search filters" :aria-expanded="filtersOpen" :class="(source || category !== 'all' || within) && 'border-primary text-primary'" @click="filtersOpen = !filtersOpen"><SlidersHorizontal /></Button>
@@ -246,47 +354,84 @@ async function download() {
         </div>
         <Button v-if="locked && !entry" size="icon-sm" variant="ghost" aria-label="Clear selected series and episode" :disabled="checking" @click="seriesId ? emit('clear') : chooseSeries()"><X /></Button>
       </div>
-      <p v-else-if="context" class="text-xs text-muted-foreground wrap-anywhere">Global preferences · {{ profileText }}</p>
+      <p v-else-if="context" class="text-xs text-muted-foreground wrap-anywhere">Global preferences · {{ profileText }}<span v-if="!entry && !checking && !choices.length && !notices.length"> · No Shoko match. Check your library before adding.</span></p>
       <p v-if="loading || checking" role="status" class="flex items-center gap-2 py-2 text-muted-foreground">
         <Loader2 class="size-4 animate-spin" /> {{ loading ? 'Searching Nyaa…' : 'Checking your library and release guides…' }}
       </p>
       <p v-if="notices.length" role="status" class="text-xs text-amber-800 dark:text-amber-300">{{ notices.join(' ') }} Check for duplicates manually.</p>
+      <div v-if="canPlan && searched && !checking" class="flex flex-wrap gap-2">
+        <Button :variant="mode === 'season' ? 'secondary' : 'default'" class="min-h-10 grow sm:grow-0" :aria-pressed="mode === 'season'"
+          :disabled="mode !== 'season' && evidence?.unchecked" @click="setMode(mode === 'season' ? 'browse' : 'season')">
+          <ArrowLeft v-if="mode === 'season'" /><Layers v-else />{{ mode === 'season' ? 'Back to results' : 'Smart season' }}
+        </Button>
+        <Button v-if="mode !== 'season' && rows.length" variant="outline" class="min-h-10 grow sm:grow-0" :aria-pressed="mode === 'multi'"
+          :disabled="mode !== 'multi' && !quick.length" @click="setMode(mode === 'multi' ? 'browse' : 'multi')">
+          <X v-if="mode === 'multi'" /><ListChecks v-else />{{ mode === 'multi' ? 'Cancel selection' : 'Select' }}
+        </Button>
+      </div>
+      <SeasonPicker v-if="mode === 'season' && canPlan && evidence && searched && !checking"
+        :slots="slots" :context="evidence" :results="results" :searched="searched" :initial="planSeason"
+        :search-more="searchMore" :paused="!!candidate || !!sent" :checking-guides="guideBusy"
+        @review="reviewEpisode" />
+      <div v-if="mode === 'multi'" class="space-y-2 rounded-xl bg-muted/50 p-3">
+        <EpisodeRange :slots="visibleChoices.map(c=>c.slot)" label="Select range" @apply="selectRange" />
+        <p class="text-xs leading-relaxed text-muted-foreground">Select range picks one release per episode from these results and replaces your selection. Choose another version to swap it in.</p>
+        <p v-if="rangeMessage" role="status" class="text-xs font-medium text-primary">{{ rangeMessage }}</p>
+      </div>
       <GuidePanel v-if="guides || guideError" :guides="guides" :error="guideError" :busy="checking || guideBusy" :show-name="title?.name"
         @refresh="loadGuides(true)" @group="g => run('[' + g + '] ' + title?.name)" />
       <p v-if="error" role="alert" class="wrap-anywhere text-destructive">{{ error }}</p>
-      <template v-if="rows.length">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-          <span class="text-xs font-medium tabular-nums" role="status">{{ shown.length }} of {{ rows.length }} results</span>
-          <div class="flex max-w-full flex-wrap gap-2">
-            <select v-model="sort" aria-label="Sort results" class="filter-select text-xs">
-              <option value="recommended">Recommended</option><option value="seeders">Most seeders</option><option value="original">Nyaa order</option>
-            </select>
+      <template v-if="mode !== 'season' || !canPlan || checking">
+        <template v-if="rows.length">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+            <span class="text-xs font-medium tabular-nums" role="status">{{ shown.length }} of {{ rows.length }} results</span>
+            <div class="flex max-w-full flex-wrap gap-2">
+              <select v-model="sort" aria-label="Sort results" class="filter-select text-xs">
+                <option value="recommended">Recommended</option><option value="seeders">Most seeders</option><option value="original">Nyaa order</option>
+              </select>
+            </div>
           </div>
-        </div>
-        <p class="text-xs text-muted-foreground">* Estimated from the release title</p>
-        <div class="divide-y border-y">
-          <article v-for="row in shown.slice(0,limit)" :key="row.order" class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 py-3.5"
-            :class="row.recommended && 'border-l-2 border-l-teal-600 bg-teal-500/5 px-3 dark:border-l-teal-400'">
-            <div class="min-w-0 flex-1 basis-72 space-y-1.5">
-              <ReleaseEvidence :row="row" />
-              <p class="font-medium leading-5 wrap-anywhere">{{ row.result.title }}</p>
-              <ReleaseLine :release="row.release" />
-            </div>
-            <div class="flex min-w-0 grow basis-44 items-center justify-between gap-2 sm:grow-0 sm:basis-auto">
-              <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums sm:block sm:text-right">
-                <p class="font-medium">{{ row.result.size }}</p>
-                <p class="text-muted-foreground">{{ row.result.seeders }} seeders · {{ row.result.leechers }} leechers</p>
+          <p class="text-xs text-muted-foreground">* Estimated from the release title</p>
+          <div class="divide-y border-y">
+            <article v-for="row in shown.slice(0,limit)" :key="row.order" class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 py-3"
+              :class="row.recommended && 'border-l-2 border-l-teal-600 bg-teal-500/5 px-2 sm:px-3 dark:border-l-teal-400'">
+              <div class="flex min-w-0 flex-1 basis-72 items-start">
+                <label v-if="mode === 'multi'" class="flex min-h-10 w-9 shrink-0 cursor-pointer items-start pt-0.5">
+                  <input type="checkbox" class="size-5 cursor-pointer accent-primary disabled:cursor-not-allowed disabled:opacity-40"
+                    :aria-label="'Select ' + row.result.title" :checked="selectedOrders.has(row.order)"
+                    :disabled="!canSelect(row)"
+                    @change="toggle(row)" />
+                </label>
+                <div class="min-w-0 flex-1 space-y-1.5">
+                  <ReleaseEvidence :row="row" />
+                  <p class="font-medium leading-5 wrap-anywhere">{{ row.result.title }}</p>
+                  <ReleaseLine :release="row.release" />
+                </div>
               </div>
-              <Button :variant="row.recommended ? 'default' : 'outline'" :disabled="checking" @click="selected = row.order">{{ row.current ? 'Compare' : 'Review' }}</Button>
-            </div>
-          </article>
-        </div>
-        <button v-if="!shown.length" class="min-h-9 text-primary hover:underline" @click="category='all'; within = ''">No matches. Clear filters</button>
-        <Button v-if="shown.length > limit" size="sm" variant="outline" @click="limit += 20">More results ({{ limit }}/{{ shown.length }})</Button>
+              <div class="flex min-w-0 grow basis-44 flex-wrap items-center justify-between gap-2 sm:grow-0 sm:basis-auto">
+                <div class="text-xs tabular-nums sm:text-right">
+                  <p class="font-medium">{{ row.result.size }}</p>
+                  <p class="text-muted-foreground">{{ row.result.seeders }} seeders<span class="hidden sm:inline"> · {{ row.result.leechers }} leechers</span></p>
+                </div>
+                <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+                  <Button :variant="mode === 'browse' && quickByOrder.has(row.order) ? 'ghost' : row.recommended && entry ? 'default' : 'outline'" class="min-h-10 px-2" :disabled="checking" @click="selected = row.order">{{ row.current ? 'Compare' : 'Review' }}</Button>
+                  <Button v-if="mode === 'browse' && quickByOrder.has(row.order)" class="min-h-10 gap-1 has-[>svg]:px-2.5" :variant="row.recommended ? 'default' : 'outline'"
+                    :aria-label="'Download ' + row.result.title" @click="addOne(row)"><Plus /> Download</Button>
+                  <Button v-else-if="mode === 'browse' && !entry && queue.held.has(row.hash)" variant="secondary" disabled class="min-h-10 w-26">
+                    <Loader2 v-if="queue.pending.has(row.hash)" class="animate-spin" /><ListChecks v-else /> In queue
+                  </Button>
+                </div>
+              </div>
+            </article>
+          </div>
+          <button v-if="!shown.length" class="min-h-9 text-primary hover:underline" @click="category='all'; within = ''">No matches. Clear filters</button>
+          <Button v-if="shown.length > limit" size="sm" variant="outline" @click="limit += 20">More results ({{ limit }}/{{ shown.length }})</Button>
+        </template>
+        <p v-else-if="searched && !checking" class="py-4 text-muted-foreground">No results for “{{ searched }}”. Try another title or remove the episode number.</p>
+        <p v-else-if="!loading && !error && !checking" class="py-3 text-muted-foreground">Search for a series or add an episode number, like S02E03. You can compare releases before downloading.</p>
+        <SelectionBar v-if="mode === 'multi'" :choices="selection" :missing="picks.size-selection.length" @remove="remove" @clear="clearSelection" @sent="setMode('browse')" />
       </template>
-      <p v-else-if="searched && !checking" class="py-4 text-muted-foreground">No results for “{{ searched }}”. Try another title or remove the episode number.</p>
-      <p v-else-if="!loading && !error && !checking" class="py-3 text-muted-foreground">Search for a series or add an episode number, like S02E03. You can compare releases before downloading.</p>
-    </template>
+    </div>
     <p v-if="!sent && transfers.status !== 'ready'" class="text-xs text-amber-800 dark:text-amber-300">
       <template v-if="transfers.status === 'unconfigured'"><RouterLink class="underline" to="/settings">Connect qBittorrent</RouterLink> to add releases.</template>
       <template v-else>Couldn’t check qBittorrent. <button class="underline" @click="transfers.refresh()">Retry</button></template>

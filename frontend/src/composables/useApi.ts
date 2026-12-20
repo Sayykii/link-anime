@@ -1,4 +1,5 @@
 import { read, request } from '@/lib/transport'
+import type { DownloadBatch, DownloadRequest } from '@/lib/downloadQueue'
 import type { FeedStatus, SystemReport, Task, TaskKind } from '@/lib/system'
 import { type Backup, type BackupOverview, type Policy, type RecoveryEvent, type RestorePreview } from '@/lib/backups'
 import type { Guides, TransferMatches, ReviewInbox, InboxAction, QualityProfile, ReleaseChoice, SeriesExtras, Decision, Activity, Gap, ShokoReview, ImportState, LinkBatch, HistoryFile, HealthReport, RepairRequest, RepairPlan, ReleaseMapping, SeriesSummary, FolderMatch, LinkRequest, LinkResult, LibraryStats, Show, Movie, DownloadItem, HistoryEntry, ParseResult, Settings, TorrentStatus, NyaaResult, RSSRule, RSSMatch, UnlinkPreview, ShokoSeries, ShokoEpisode, ShokoDashboard } from '@/lib/types'
@@ -93,6 +94,9 @@ export function useApi() {
     testQbit: ({ qbitUrl, qbitUser, qbitPass }: Settings) => request<{ ok: boolean }>('POST', '/qbit/test', { qbitUrl, qbitUser, qbitPass }),
 
     // Discovery
+    downloadQueue: () => request<DownloadBatch[]>('GET', '/discovery/queue'),
+    queueDownloads: (input: DownloadRequest) => request<DownloadBatch>('POST', '/discovery/queue', input),
+    retryDownloads: (id: string, attempt: number) => request<DownloadBatch>('POST', '/discovery/queue/retry', { id, attempt }),
     discoveryTransfers: (hashes: string[]) => request<TransferMatches>('POST', '/discovery/transfers', hashes),
     guides: (hashes: string[], anidb?: number, refresh = false) =>
       request<Guides>('POST', '/discovery/guides', { hashes, anidb, refresh }),
